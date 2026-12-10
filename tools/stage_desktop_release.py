@@ -1,4 +1,4 @@
-"""Stage the published native bridge beside the Qt-deployed desktop app."""
+"""Stage a native bridge beside the Qt-deployed desktop app."""
 import argparse
 import hashlib
 import json
@@ -12,13 +12,9 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--platform', required=True)
-    parser.add_argument('--version', required=True)
-    args = parser.parse_args()
+def download_release_bridge(platform):
     native_version = '0.3.13-alpha.2'
-    node_platform = args.platform.replace('x86_64', 'x64')
+    node_platform = platform.replace('x86_64', 'x64')
     headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'User-Agent': 'Bugg-desktop-package'}
     deadline = time.monotonic() + 1800
     while True:
@@ -44,6 +40,26 @@ def main():
     assert archive.stat().st_size == asset['size']
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     assert asset['digest'] == 'sha256:' + digest
+    return archive, release['html_url'], digest
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--platform', required=True)
+    parser.add_argument('--version', required=True)
+    parser.add_argument('--native-archive', type=Path)
+    args = parser.parse_args()
+    if args.native_archive:
+        archive = args.native_archive
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        expected = archive.with_name(archive.name + '.sha256').read_text(encoding='ascii')
+        if expected.strip() != f'{digest}  {archive.name}':
+            raise ValueError(f'Native bridge archive checksum mismatch: {archive.name}')
+        with tarfile.open(archive) as source:
+            info = json.load(source.extractfile('runtime/share/buggcraft-native/build-info.json'))
+        node_source = f"https://github.com/vdjango/minecraft-tunnel-native/commit/{info['commit']}"
+    else:
+        archive, node_source, digest = download_release_bridge(args.platform)
     root = Path('deployed-desktop')
     if args.platform.startswith('macos-'):
         app = root / 'Bugg.app'
@@ -151,8 +167,8 @@ def main():
                     '--platform', args.platform, '--directory', str(payload),
                     '--languages', 'build-desktop/language-assets', '--output', 'desktop-release'], check=True)
     Path('desktop-deployment.json').write_text(json.dumps({
-        'platform': args.platform, 'version': args.version, 'node_release': release['html_url'],
-        'node_asset': name, 'node_sha256': digest, 'runtime_python': False}, indent=2)+'\n')
+        'platform': args.platform, 'version': args.version, 'node_release': node_source,
+        'node_asset': archive.name, 'node_sha256': digest, 'runtime_python': False}, indent=2)+'\n')
 
 
 if __name__ == '__main__':
