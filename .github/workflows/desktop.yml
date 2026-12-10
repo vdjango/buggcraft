@@ -1,7 +1,7 @@
 name: Build native macOS and Linux packages
 on:
   push:
-    branches: ['test/macos-alpha3-diagnostics-20261210']
+    branches: ['test/macos-alpha7-arm64-build-20261211']
   workflow_call:
   workflow_dispatch:
 permissions:
@@ -12,24 +12,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            platform: linux-x86_64
-            qt_host: linux
-            qt_arch: linux_gcc_64
-          - os: ubuntu-24.04-arm
-            platform: linux-arm64
-            qt_host: linux_arm64
-            qt_arch: linux_gcc_arm64
-          - os: macos-15
+          - os: macos-26
             platform: macos-arm64
             qt_host: mac
             qt_arch: clang_64
             cpu: arm64
-          - os: macos-15-intel
-            platform: macos-x86_64
-            qt_host: mac
-            qt_arch: clang_64
-            cpu: x86_64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
