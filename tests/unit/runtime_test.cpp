@@ -2660,10 +2660,17 @@ class RuntimeTest : public QObject {
                                QCryptographicHash::hash(client, QCryptographicHash::Sha1).toHex())},
                   {"size", client.size()}}}}}};
     const auto archive = root.filePath("client.zip");
+    const auto mod_archive = root.filePath("example.jar");
+    archive_write(mod_archive, {}, {{"fabric.mod.json", R"({"id":"example","version":"1"})"}},
+                  std::make_shared<std::atomic_bool>(false), {});
+    QFile mod_file(mod_archive);
+    QVERIFY(mod_file.open(QIODevice::ReadOnly));
+    const auto mod_bytes = mod_file.readAll();
+    mod_file.close();
     archive_write(archive, {},
                   {{".minecraft/versions/1.19.2/1.19.2.json", QJsonDocument(metadata).toJson()},
                    {".minecraft/versions/1.19.2/1.19.2.jar", client},
-                   {".minecraft/versions/1.19.2/mods/example.jar", "mod"},
+                   {".minecraft/versions/1.19.2/mods/example.jar", mod_bytes},
                    {".minecraft/launcher_accounts.json", "private"},
                    {"launcher.exe", "do not extract"},
                    {".minecraft/assets/indexes/fixture.json", "{}"}},
@@ -2683,6 +2690,13 @@ class RuntimeTest : public QObject {
     QVERIFY(!QFileInfo::exists(root.filePath("game/launcher_accounts.json")));
     QVERIFY(!QFileInfo::exists(root.filePath("game/launcher.exe")));
     QVERIFY_EXCEPTION_THROWN(operation.import_pack(archive, "Imported client"), std::runtime_error);
+    const auto display_name = QStringLiteral("Prominence™ II: Hasturian Era");
+    const auto instance_name = QStringLiteral("Prominence™ II Hasturian Era");
+    QCOMPARE(operation.import_pack(archive, display_name), instance_name);
+    const auto profile = root.filePath("game/versions/" + instance_name + '/' + instance_name);
+    QCOMPARE(read_json(profile + ".json").value("jar").toString(), instance_name);
+    QVERIFY(QFileInfo::exists(profile + ".jar"));
+    QVERIFY_EXCEPTION_THROWN(operation.import_pack(archive, display_name), std::runtime_error);
   }
   void live_workspace_modpack_import_without_starting_game() {
     if (!qEnvironmentVariableIsSet("BUGG_TEST_WORKSPACE_PACK"))
@@ -2771,12 +2785,31 @@ class RuntimeTest : public QObject {
 
     const auto unreadable = root.filePath("unreadable.jar");
     archive_write(unreadable, {}, {{"fabric.mod.json", "{broken"}}, cancelled, {});
+    const auto duplicate = root.filePath("duplicate.jar");
+    const QByteArray duplicate_metadata =
+        R"({"id":"duplicate_entry","version":"1","depends":{"minecraft":"1.21.1"}})";
+    mz_zip_archive zip{};
+    QVERIFY(mz_zip_writer_init_file(&zip, duplicate.toLocal8Bit().constData(), 0));
+    QVERIFY(mz_zip_writer_add_mem(&zip, "fabric.mod.json", duplicate_metadata.constData(),
+                                  duplicate_metadata.size(), MZ_BEST_SPEED));
+    QVERIFY(mz_zip_writer_add_mem(&zip, "META-INF/LICENSE.txt", "license one", 11, MZ_BEST_SPEED));
+    QVERIFY(mz_zip_writer_add_mem(&zip, "META-INF/LICENSE.txt", "license two", 11, MZ_BEST_SPEED));
+    QVERIFY(mz_zip_writer_finalize_archive(&zip));
+    mz_zip_writer_end(&zip);
+    QVERIFY_EXCEPTION_THROWN(archive_entries(duplicate, cancelled), std::runtime_error);
+    QCOMPARE(archive_entries(duplicate, cancelled, false).size(), 3);
     ResourceClient resources({"官方"}, cancelled, {});
     DependencyFacts facts(root.filePath("cache"), resources, {}, cancelled);
-    const auto collected = facts.collect({{"mods/forge.jar", forge},
+    const auto collected = facts.collect({{"mods/duplicate.jar", duplicate},
                                           {"mods/fabric.jar", fabric},
+                                          {"mods/forge.jar", forge},
                                           {"mods/unreadable.jar", unreadable}});
-    QCOMPARE(collected.size(), 3);
+    QCOMPARE(collected.size(), 4);
+    const auto duplicate_record = collected.first().toObject();
+    QCOMPARE(duplicate_record["path"].toString(), "mods/duplicate.jar");
+    const auto duplicate_mods = duplicate_record["facts"].toObject()["mods"].toArray();
+    QCOMPARE(duplicate_mods.size(), 1);
+    QCOMPARE(duplicate_mods.first().toObject()["mod_id"].toString(), "duplicate_entry");
     const auto unreadable_record = collected.last().toObject();
     QCOMPARE(unreadable_record["path"].toString(), "mods/unreadable.jar");
     const auto unreadable_facts = unreadable_record["facts"].toObject();

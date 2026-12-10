@@ -4598,13 +4598,15 @@ TaskCard {
     QTemporaryDir root;
     QVERIFY(root.isValid());
     const auto game = root.path() + "/game", portable = root.path() + "/portable";
+    const auto pack_name = QStringLiteral("Online: pack");
+    const auto instance_name = QStringLiteral("Online pack");
     const auto cancelled = std::make_shared<std::atomic_bool>(false);
     const auto initial = root.path() + "/fixture.mrpack";
     const auto manifest =
         QJsonDocument(QJsonObject{{"formatVersion", 1},
                                   {"game", "minecraft"},
                                   {"versionId", "1.0"},
-                                  {"name", "Online pack"},
+                                  {"name", pack_name},
                                   {"dependencies", QJsonObject{{"minecraft", "1.21.1"}}},
                                   {"files", QJsonArray{}}})
             .toJson();
@@ -4628,8 +4630,8 @@ TaskCard {
         ".import-" +
         QString::fromLatin1(
             QCryptographicHash::hash(
-                (QFileInfo(archive).absoluteFilePath() +
-                 ":Online pack:" + QString::number(bytes.size()) + ':' +
+                (QFileInfo(archive).absoluteFilePath() + ':' + pack_name + ':' +
+                 QString::number(bytes.size()) + ':' +
                  QString::number(QFileInfo(archive).lastModified().toMSecsSinceEpoch()))
                     .toUtf8(),
                 QCryptographicHash::Sha256)
@@ -4641,7 +4643,7 @@ TaskCard {
         game + "/versions/" + staging + '/' + staging + ".json",
         {{"id", staging}, {"bugg", QJsonObject{{"version", "1.21.1"}, {"loader", "vanilla"}}}});
     GameOperations operation(game, portable, {"官方"}, cancelled, [](double, const QString&) {});
-    const QVariantMap spec{{"kind", "onlinePack"}, {"instanceName", "Online pack"}, {"plan", plan}};
+    const QVariantMap spec{{"kind", "onlinePack"}, {"instanceName", pack_name}, {"plan", plan}};
     QStringList phases;
     operation.set_content_progress([&](const QVariantMap& item) {
       const auto phase = item.value("state").toString();
@@ -4650,7 +4652,7 @@ TaskCard {
     operation.install_content(spec);
     QCOMPARE(phases, (QStringList{"queued", "downloading", "installing", "done"}));
     QCOMPARE(read_json(game + "/versions/Online pack/Online pack.json")["id"].toString(),
-             "Online pack");
+             instance_name);
     QVERIFY(QFileInfo::exists(game + "/versions/Online pack/options.txt"));
     QVERIFY_EXCEPTION_THROWN(operation.install_content(spec), std::runtime_error);
   }

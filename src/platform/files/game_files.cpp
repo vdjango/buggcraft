@@ -263,14 +263,15 @@ QStringList archive_entries(const QString& path, const Cancellation& cancelled,
     name.replace('\\', '/');
     if (name.endsWith('/')) name.chop(1);
     relative_path(name);
-    const auto normalized = QDir::cleanPath(name);
-    const auto key = portable_names ? normalized.toCaseFolded() : normalized;
-    if (seen.contains(key) && !info.m_is_directory)
-      fail(QCoreApplication::translate("Bugg", "归档包含重复文件：") + name);
+    if (portable_names) {
+      const auto key = QDir::cleanPath(name).toCaseFolded();
+      if (seen.contains(key) && !info.m_is_directory)
+        fail(QCoreApplication::translate("Bugg", "归档包含重复文件：") + name);
+      seen.insert(key);
+    }
     if (info.m_is_encrypted) fail(QCoreApplication::translate("Bugg", "归档包含加密文件：") + name);
     if (((info.m_external_attr >> 16) & 0170000) == 0120000)
       fail(QCoreApplication::translate("Bugg", "归档包含符号链接：") + name);
-    seen.insert(key);
     total += info.m_uncomp_size;
     if (info.m_uncomp_size > 1024ULL * 1024 * 1024 || total > 8ULL * 1024 * 1024 * 1024)
       fail(QCoreApplication::translate("Bugg", "解压内容超过大小限制"));

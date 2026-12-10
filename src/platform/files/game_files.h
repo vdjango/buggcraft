@@ -25,9 +25,8 @@ QByteArray archive_read(const QString& path, const QString& entry, qint64 limit 
 void archive_extract(const QString& path, const QString& destination, const QString& prefix,
                      const QStringList& excludes, const Cancellation& cancelled,
                      bool preserve_executable = false);
-/// 工作线程预检整个归档；拒绝重复、加密、链接、穿越与超限，再返回文件名。
-/// Portable destinations reject case collisions; JAR metadata inspection uses
-/// case-sensitive names because Java class names are case-sensitive on all OSes.
+/// 工作线程枚举归档；拒绝加密、链接、穿越与超限，再返回文件名。
+/// 便携解包预检拒绝重复路径（忽略大小写）；只读 JAR 模式保留成员名和重复项。
 QStringList archive_entries(const QString& path, const Cancellation& cancelled);
 QStringList archive_entries(const QString& path, const Cancellation& cancelled,
                             bool portable_names);

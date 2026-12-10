@@ -233,8 +233,12 @@ ModpackPlan inspect_modpack(const QString& path, const Cancellation& cancelled) 
 }
 QString GameOperations::import_pack(const QString& archive, const QString& name) {
   const auto plan = inspect_modpack(archive, cancelled_);
-  const auto destination = safe_path(root_, "versions/" + name);
-  if (name.isEmpty() || name.contains('/') || name.contains('\\') || QFileInfo::exists(destination))
+  auto instance_name = name;
+  static const QRegularExpression invalid_instance_characters(R"([<>:"/\\|?*\x00-\x1f])");
+  const auto normalized_name = QString(name).replace(invalid_instance_characters, " ");
+  if (normalized_name != name) instance_name = normalized_name.simplified();
+  while (instance_name.endsWith('.') || instance_name.endsWith(' ')) instance_name.chop(1);
+  if (instance_name.isEmpty() || QFileInfo::exists(safe_path(root_, "versions/" + instance_name)))
     invalid_pack(QCoreApplication::translate("Bugg", "实例名称无效或已存在"));
   const auto fingerprint =
       QCryptographicHash::hash(
@@ -265,16 +269,17 @@ QString GameOperations::import_pack(const QString& archive, const QString& name)
                     {"loader", plan.specification.value("loader").toString()},
                     {"loaderVersion", plan.specification.value("loaderVersion").toString()}};
     const auto client = safe_path(staging, plan.client_id + ".jar");
-    const auto renamed = safe_path(staging, name + ".jar");
+    const auto renamed = safe_path(staging, instance_name + ".jar");
     const auto download = metadata["downloads"].toObject()["client"].toObject();
     if (!valid_file(client, download["sha1"].toString().toLatin1(),
                     download["size"].toVariant().toLongLong(), cancelled_))
       invalid_pack(QCoreApplication::translate("Bugg", "客户端包游戏核心校验失败"));
     if (client != renamed && !QFile::rename(client, renamed))
       invalid_pack(QCoreApplication::translate("Bugg", "无法重命名客户端文件"));
-    metadata["jar"] = name;
-    if (plan.client_id != name) QFile::remove(safe_path(staging, plan.client_id + ".json"));
-    return commit_content(staging_id, name, metadata, {}, plan.format);
+    metadata["jar"] = instance_name;
+    if (plan.client_id != instance_name)
+      QFile::remove(safe_path(staging, plan.client_id + ".json"));
+    return commit_content(staging_id, instance_name, metadata, {}, plan.format);
   }
   for (const auto& prefix : plan.overrides)
     archive_extract(archive, staging, prefix, excluded, cancelled_);
@@ -382,7 +387,7 @@ QString GameOperations::import_pack(const QString& archive, const QString& name)
     const auto record = value.toObject();
     verify_content_file(safe_path(staging, record["path"].toString()), record, cancelled_);
   }
-  return commit_content(staging_id, name, metadata, records, plan.format);
+  return commit_content(staging_id, instance_name, metadata, records, plan.format);
 }
 QVariantMap GameOperations::check_room(const QString& instance_id, const QJsonObject& game) {
   if (!QFileInfo::exists(safe_path(root_, "versions/" + instance_id + '/' + instance_id + ".json")))

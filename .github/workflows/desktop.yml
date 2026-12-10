@@ -98,6 +98,7 @@ jobs:
           ctest --test-dir build-desktop -R '^(startup_storage|catalogs|qml_component_boundaries)$' --output-on-failure
           build-desktop/runtime_test \
             storage_choices_apply_immediately_and_survive_portable_relocation \
+            complete_client_zip_import_uses_existing_transaction \
             pack_mod_metadata_accepts_ownerless_forge_dependencies_and_fabric_descriptions
       - name: Stage native bridge and package
         env:
