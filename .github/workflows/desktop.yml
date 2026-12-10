@@ -58,7 +58,7 @@ jobs:
           cmake --build build --target buggcraft-core buggcraft-bridge buggcraft-bridge-library buggcraft-control-http-probe --parallel 3
           ctest --test-dir build -R '^control_https$' --output-on-failure
           cmake --install build --prefix package
-          python scripts/release_assets.py package --runner '${{ matrix.os }}' --version 0.3.13-dev.${{ github.run_number }} --output "$GITHUB_WORKSPACE/native-bridge-archive"
+          python scripts/release_assets.py package --runner macos-15 --version 0.3.13-dev.${{ github.run_number }} --output "$GITHUB_WORKSPACE/native-bridge-archive"
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.1'
