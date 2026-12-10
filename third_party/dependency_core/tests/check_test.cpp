@@ -109,6 +109,16 @@ int main() {
   fabric_duplicate["path"] = "mods/duplicate.jar";
   fabric["artifacts"].push_back(fabric_duplicate);
   require(check(fabric)["state"] == "conflict", "Fabric duplicate root mods remain an error");
+  auto compatibility_layer = artifact('g', "tclayer", "3.8.1", Json::array());
+  compatibility_layer["facts"]["mods"][0]["loader"] = "fabric";
+  compatibility_layer["facts"]["mods"][0]["provides"] = Json::array({"trinkets"});
+  auto trinkets = artifact('h', "trinkets", "3.7.2", Json::array());
+  trinkets["facts"]["mods"][0]["loader"] = "fabric";
+  fabric["artifacts"] = Json::array({compatibility_layer, trinkets});
+  const auto alias_overlap = check(fabric);
+  require(
+      alias_overlap["state"] == "unverified" && alias_overlap["issues"][0]["severity"] == "warning",
+      "the loader selects between a Fabric compatibility alias and the provided mod");
   auto forge_nested = nested;
   forge_nested["facts"]["mods"][0]["loader"] = "neoforge";
   auto other_nested = forge_nested;
@@ -194,6 +204,16 @@ versionRange="[1,)"
     const auto& java_rule = java_metadata["mods"][0]["dependencies"][0];
     require(java_rule["target_id"] == "java" && java_rule["version_raw"] == "[21,25)",
             "Forge and NeoForge Java features retain both range bounds");
+    const auto malformed_features = Json::parse(bugg::dependency::metadata_json(Json{
+        {"members",
+         {{path,
+           "features=['legacy-feature']\n"
+           "[[mods]]\nmodId='alpha'\nversion='1'\n"}}}}.dump()));
+    require(malformed_features["mods"].size() == 1 &&
+                malformed_features["mods"][0]["mod_id"] == "alpha",
+            "an unexpected feature value does not discard the declared mod");
+    require(malformed_features["issues"][0]["code"] == "invalid_toml_features",
+            "an unexpected feature value remains visible as incomplete metadata");
     for (const auto& [declared, normalized] : {std::pair{"REQUIRED", "required"},
                                                {"Optional", "optional"},
                                                {"InCompatible", "incompatible"},

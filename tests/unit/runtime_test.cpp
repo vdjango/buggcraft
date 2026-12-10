@@ -2778,6 +2778,19 @@ class RuntimeTest : public QObject {
     QCOMPARE(forge_facts["mods"].toArray().first().toObject()["mod_id"].toString(), "example");
     QCOMPARE(forge_facts["issues"].toArray().first().toObject()["code"].toString(),
              "orphan_dependency_owner");
+    metadata.setFileName(toml);
+    QVERIFY(metadata.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    metadata.write("features=['legacy']\n[[mods]]\nmodId='array_feature'\nversion='1'\n");
+    metadata.close();
+    const auto malformed_features = root.filePath("malformed-features.jar");
+    archive_write(malformed_features, {{"META-INF/neoforge.mods.toml", toml}}, {}, cancelled,
+                  [](int, int) {});
+    const auto tolerant_facts = DependencyFacts::describe(malformed_features, cancelled);
+    QCOMPARE(tolerant_facts["mods"].toArray().size(), 1);
+    QCOMPARE(tolerant_facts["mods"].toArray().first().toObject()["mod_id"].toString(),
+             "array_feature");
+    QCOMPARE(tolerant_facts["issues"].toArray().first().toObject()["code"].toString(),
+             "invalid_toml_features");
     const auto fabric_facts = DependencyFacts::describe(fabric, cancelled);
     const auto mod = fabric_facts["mods"].toArray().first().toObject();
     QCOMPARE(mod["raw"].toObject()["description"].toString(), "first\nsecond");
@@ -3209,6 +3222,41 @@ class RuntimeTest : public QObject {
     QFile downloaded(path);
     QVERIFY(downloaded.open(QIODevice::ReadOnly));
     QCOMPARE(downloaded.readAll(), payload);
+  }
+
+  void resource_download_retries_skipped_origin_if_fallback_lacks_file() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QUrl primary("https://mediafilez.forgecdn.net/files/6960/919/test.jar");
+    const QUrl fallback("https://edge.forgecdn.net/files/6960/919/test.jar");
+    AuthHttp http;
+    http.on_request = [&](quint64 id, const HttpRequest& request) {
+      if (id == 1) {
+        QCOMPARE(request.url, primary);
+        emit http.unreachable(request.url);
+        http.answer({}, 503, id);
+      } else if (id == 2) {
+        QCOMPARE(request.url, fallback);
+        http.answer({}, 404, id);
+      } else {
+        QCOMPARE(request.url, id == 3 ? fallback : primary);
+        QFile file(request.output_path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("ok"), 2);
+        file.close();
+        http.answer({}, 200, id);
+      }
+    };
+    ResourceClient client(
+        {"官方"}, std::make_shared<std::atomic_bool>(false), [](double, const QString&) {}, &http,
+        1);
+    const auto first = root.filePath("first.jar");
+    const auto second = root.filePath("second.jar");
+    const auto errors = client.fetch({{primary, first, {}, 2}, {primary, second, {}, 2}});
+    QVERIFY(errors.isEmpty());
+    QCOMPARE(http.requests.size(), 4);
+    QVERIFY(QFileInfo(first).isFile());
+    QVERIFY(QFileInfo(second).isFile());
   }
 
   void optional_metadata_batch_keeps_matches_when_another_hash_is_missing() {

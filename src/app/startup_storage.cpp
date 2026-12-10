@@ -15,8 +15,12 @@ QString normalized_directory(const QString& path) {
 }
 
 bool applications_directory(const QString& path) {
-  return path.compare("/Applications", Qt::CaseInsensitive) == 0 ||
-         path.startsWith("/Applications/", Qt::CaseInsensitive);
+  for (const auto& root :
+       {QStringLiteral("/Applications"), QStringLiteral("/System/Volumes/Data/Applications")})
+    if (path.compare(root, Qt::CaseInsensitive) == 0 ||
+        path.startsWith(root + '/', Qt::CaseInsensitive))
+      return true;
+  return false;
 }
 
 bool directory_writable(const QString& path) {

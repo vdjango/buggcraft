@@ -1,5 +1,7 @@
 name: Build native macOS and Linux packages
 on:
+  push:
+    branches: ['test/macos-alpha3-diagnostics-20261210']
   workflow_call:
   workflow_dispatch:
 permissions:
@@ -96,13 +98,21 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          cmake --build build-desktop --target startup_storage_test catalog_test runtime_test --parallel 3
+          cmake -S third_party/dependency_core -B dependency-core-test -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build dependency-core-test --parallel 2
+          ctest --test-dir dependency-core-test --output-on-failure
+          cmake --build build-desktop --target startup_storage_test catalog_test content_test runtime_test --parallel 3
           ctest --test-dir build-desktop -R '^(startup_storage|catalogs|qml_component_boundaries)$' --output-on-failure
+          build-desktop/content_test \
+            defaults_overrides_guidance_and_stale_categories \
+            guided_creation_uses_hidden_publication_and_retry \
+            online_pack_uses_existing_import_transaction
           export BUGG_TEST_FEEDBACK_BRIDGE="$PWD/native-bridge-source/build/buggcraft-bridge"
           build-desktop/runtime_test \
             revoked_bridge_device_can_open_a_new_browser_login \
             node_restore_renews_or_returns_to_authorization \
             feedback_without_login_reaches_the_native_uploader \
+            resource_download_retries_skipped_origin_if_fallback_lacks_file \
             storage_choices_apply_immediately_and_survive_portable_relocation \
             complete_client_zip_import_uses_existing_transaction \
             pack_mod_metadata_accepts_ownerless_forge_dependencies_and_fabric_descriptions

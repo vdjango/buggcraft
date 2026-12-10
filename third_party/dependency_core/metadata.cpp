@@ -146,7 +146,7 @@ std::string metadata_json(std::string_view raw) {
         if (!identifiers.insert(identifier).second) throw std::invalid_argument("duplicate_mod_id");
         Json dependencies = Json::array();
         const auto rows = declarations.is_object() ? declarations.value(identifier, Json::array())
-                                                    : Json::array();
+                                                   : Json::array();
         std::size_t index = 0;
         for (const auto& row : rows) {
           auto relation = row.contains("type") ? id(row.at("type"))
@@ -168,15 +168,29 @@ std::string metadata_json(std::string_view raw) {
               row.value("side", Json()), row.value("ordering", Json()),
               path + "#/dependencies/" + identifier + "/" + std::to_string(index++), row));
         }
-        const auto features =
-            document.value("features", Json::object()).value(identifier, Json::object());
-        if (!features.is_object()) throw std::invalid_argument("invalid_toml_features");
-        if (features.contains("javaVersion")) {
-          if (!features.at("javaVersion").is_string())
-            throw std::invalid_argument("invalid_java_version_feature");
+        const auto feature_groups = document.value("features", Json::object());
+        Json features = Json::object();
+        if (feature_groups.is_object()) {
+          features = feature_groups.value(identifier, Json::object());
+        } else {
+          issues.push_back({{"code", "invalid_toml_features"},
+                            {"path", path},
+                            {"detail", identifier + ": features must be a table"}});
+        }
+        if (!features.is_object()) {
+          issues.push_back({{"code", "invalid_toml_features"},
+                            {"path", path},
+                            {"detail", identifier + ": mod features must be a table"}});
+          features = Json::object();
+        }
+        if (features.contains("javaVersion") && features.at("javaVersion").is_string()) {
           dependencies.push_back(
               dependency("java", "required", features.at("javaVersion"), nullptr, nullptr,
                          path + "#/features/" + identifier + "/javaVersion", features));
+        } else if (features.contains("javaVersion")) {
+          issues.push_back({{"code", "invalid_java_version_feature"},
+                            {"path", path},
+                            {"detail", identifier + ": javaVersion must be a string"}});
         }
         const auto version = mod.value("version", Json());
         auto resolved = version;

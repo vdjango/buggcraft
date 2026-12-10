@@ -16,6 +16,7 @@ using Json = nlohmann::json;
 struct Provider {
   std::string artifact, version, identity;
   bool root = true;
+  bool alias = false;
 };
 bool client_side(const Json& value) {
   return value.is_null() || value == "" || value == "*" || value == "BOTH" || value == "CLIENT" ||
@@ -269,7 +270,7 @@ Json check(const Json& input) {
       for (const auto& alias : mod.value("provides", Json::array()))
         if (alias.is_string() && alias != id)
           providers[alias.get<std::string>()].push_back(
-              {digest, resolved, identity, container == "root"});
+              {digest, resolved, identity, container == "root", true});
       declarations.push_back({digest, identity, mod});
       dependency_count += mod.value("dependencies", Json::array()).size();
       if (dependency_count > 65536) throw std::invalid_argument("dependency_budget");
@@ -313,10 +314,16 @@ Json check(const Json& input) {
                   [&](const Declaration& d) { return unselected.contains(d.identity); });
   }
   for (const auto& [id, values] : providers) {
-    std::set<std::string> owners;
-    for (const auto& value : values) owners.insert(value.identity);
+    std::set<std::string> owners, primary_owners;
+    for (const auto& value : values) {
+      owners.insert(value.identity);
+      if (!value.alias) primary_owners.insert(value.identity);
+    }
     if (owners.size() > 1) {
-      auto problem = issue("duplicate_provider", values.front().artifact, id, id);
+      // The loader can choose between competing aliases. Keep the overlap as
+      // evidence without requiring the player to edit the pack's files.
+      auto problem = issue("duplicate_provider", values.front().artifact, id, id, nullptr,
+                           primary_owners.size() > 1 ? "error" : "warning");
       problem["providers"] = Json::array();
       for (const auto& value : values)
         problem["providers"].push_back({{"artifact", value.artifact},

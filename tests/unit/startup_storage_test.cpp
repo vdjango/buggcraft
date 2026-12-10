@@ -78,6 +78,43 @@ class StartupStorageTest : public QObject {
     QCOMPARE(resolve_macos_data_root("/Applications/Bugg.app/Contents/MacOS", settings, {}),
              QString());
   }
+
+  void applications_firmlink_requires_and_remembers_selection() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto destination = root.filePath("Minecraft 数据");
+    QVERIFY(QDir().mkpath(destination));
+    const auto application_directory =
+        QStringLiteral("/System/Volumes/Data/Applications/Bugg.app/Contents/MacOS");
+    QSettings settings(root.filePath("bootstrap.ini"), QSettings::IniFormat);
+    int prompts = 0;
+    bool requested_directory = false;
+    QString explanation;
+    const auto selected =
+        resolve_macos_data_root(application_directory, settings,
+                                [&](const QString&, const QString& message,
+                                    bool request_directory) -> std::optional<QString> {
+                                  ++prompts;
+                                  requested_directory = request_directory;
+                                  explanation = message;
+                                  return destination;
+                                });
+    QCOMPARE(selected, QFileInfo(destination).canonicalFilePath());
+    QCOMPARE(prompts, 1);
+    QVERIFY(requested_directory);
+    QVERIFY(explanation.contains("/Applications"));
+
+    QSettings restored(root.filePath("bootstrap.ini"), QSettings::IniFormat);
+    const auto reused = resolve_macos_data_root(
+        application_directory, restored,
+        [&](const QString&, const QString&, bool) -> std::optional<QString> {
+          ++prompts;
+          return std::nullopt;
+        });
+    QCOMPARE(reused, selected);
+    QCOMPARE(prompts, 1);
+  }
+
   void translocated_bundle_explains_how_to_open_its_real_folder() {
     QTemporaryDir root;
     QVERIFY(root.isValid());

@@ -1719,6 +1719,18 @@ class ContentTest : public QObject {
     QCOMPARE(session.status().value("compatibility").toString(), "missingLoader");
     QCOMPARE(session.status().value("suggestedLoader").toString(), "fabric");
     QCOMPARE(session.status().value("suggestedGame").toString(), "1.21.1");
+    vanilla["version"] = "26.4";
+    session.select_target(vanilla);
+    probe.answer(probe.queries.lastKey(),
+                 {{"project", QVariantMap{{"id", "root"}, {"title", "Example mod"}}},
+                  {"versions", QVariantList{QVariantMap{{"id", "v1"},
+                                                        {"gameVersions", QStringList{"1.21.1"}},
+                                                        {"loaders", QStringList{"fabric"}}}}}});
+    QCOMPARE(session.status().value("suggestedGame").toString(), "1.21.1");
+    session.select_version("v1");
+    QCOMPARE(probe.queries.last().value("operation").toString(), "plan");
+    QCOMPARE(probe.queries.last().value("gameVersion").toString(), "1.21.1");
+    QCOMPARE(probe.queries.last().value("loader").toString(), "fabric");
   }
   void target_switch_cancels_stale_versions_and_blocks_loading_results() {
     ContentProbe probe;

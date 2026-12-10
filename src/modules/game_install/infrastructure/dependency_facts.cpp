@@ -12,7 +12,7 @@
 
 namespace bugg {
 namespace {
-constexpr auto kNativeParser = "native-1.4.2";
+constexpr auto kNativeParser = "native-1.4.3";
 QMap<QString, QByteArray> read_members(const QString& path, const Cancellation& cancelled,
                                        QStringList* listed = nullptr) {
   const auto entries = archive_entries(path, cancelled, false);

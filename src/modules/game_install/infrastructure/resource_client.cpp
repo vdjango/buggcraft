@@ -256,8 +256,9 @@ QHash<QString, QString> ResourceClient::fetch(
     qint64 received = 0;
     qint64 started = 0;
     qint64 ready_at = 0;
-    QUrl route;
     QString source;
+    QList<QUrl> deferred_urls;
+    bool trying_deferred = false;
   };
   QList<Pending> queue;
   QSet<QUrl> failed_origins;
@@ -407,7 +408,6 @@ QHash<QString, QString> ResourceClient::fetch(
   const auto route_connection = QObject::connect(
       transport_, &HttpClient::route_changed, &loop, [&](quint64 id, const QUrl& url) {
         if (!active.contains(id)) return;
-        active[id].route = url;
         const auto routed_source = source_label(url, bugg_base_);
         if (QStringList{"BUGG", "Modrinth", "CurseForge", "BMCLAPI", "官方"}.contains(
                 routed_source))
@@ -429,12 +429,13 @@ QHash<QString, QString> ResourceClient::fetch(
       if (next == queue.end()) break;
       auto pending = *next;
       queue.erase(next);
-      while (pending.attempt + 1 < pending.urls.size() &&
-             failed_origins.contains(request_origin(pending.urls[pending.attempt])))
+      while (!pending.trying_deferred && pending.attempt + 1 < pending.urls.size() &&
+             failed_origins.contains(request_origin(pending.urls[pending.attempt]))) {
+        pending.deferred_urls.append(pending.urls[pending.attempt]);
         ++pending.attempt;
+      }
       HttpRequest request;
       request.url = pending.urls[pending.attempt++];
-      pending.route = request.url;
       pending.source = source_label(request.url, bugg_base_);
       request.output_path = pending.resource.path;
       request.sha1 = pending.resource.sha1;
@@ -453,7 +454,7 @@ QHash<QString, QString> ResourceClient::fetch(
           request.expected_size >= 0 ? request.expected_size + 1 : 1024LL * 1024 * 1024;
       request.total_ms = 10 * 60 * 1000;
       request.first_byte_ms = 15000;
-      if (pending.attempt < pending.urls.size())
+      if (!pending.trying_deferred && pending.attempt < pending.urls.size())
         request.minimum_bytes_per_second =
             pending.resource.size >= 8 * 1024 * 1024 ? 128 * 1024 : 4096;
       record_diagnostic("download.attempt",
@@ -494,18 +495,29 @@ QHash<QString, QString> ResourceClient::fetch(
             }
           }
         } else if (retryable_response(status, interrupted) && pending.retries < 6) {
-          if (status != 429) failed_origins.insert(request_origin(pending.route));
           snapshot(pending, "downloading",
                    QCoreApplication::translate("Bugg", "连接中断，自动重试"));
           ++pending.retries;
           // Try the next allowed route before waiting on the same broken link.
           // The final route still gets bounded retries for transient outages.
           const bool has_next_route = pending.attempt < pending.urls.size();
+          if (has_next_route && !pending.trying_deferred)
+            pending.deferred_urls.append(pending.urls[pending.attempt - 1]);
           if (!has_next_route) --pending.attempt;
           pending.ready_at = 0;
           queue.append(pending);
         } else if (pending.retries < 6 && pending.attempt < pending.urls.size()) {
           ++pending.retries;
+          queue.append(pending);
+        } else if ((status == 404 || status == 403) && !pending.deferred_urls.isEmpty() &&
+                   pending.retries < 6) {
+          // A fallback can lack this file. Try the deferred routes before
+          // treating the file as unavailable.
+          ++pending.retries;
+          pending.urls.swap(pending.deferred_urls);
+          pending.deferred_urls.clear();
+          pending.trying_deferred = true;
+          pending.attempt = 0;
           queue.append(pending);
         } else {
           error = QFileInfo(pending.resource.path).fileName() + "：" + failure;
