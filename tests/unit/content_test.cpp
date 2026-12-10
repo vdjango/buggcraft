@@ -2366,8 +2366,15 @@ class ContentTest : public QObject {
     auto cancelled = std::make_shared<std::atomic_bool>(false);
     GameOperations operation(game, portable, {"官方"}, cancelled, [](double, const QString&) {});
     // Shader installation has mandatory prerequisites; covered separately below.
+    const auto fixture_path = root.filePath("sample.jar");
+    archive_write(fixture_path, {}, {{"fabric.mod.json", R"({"id":"sample","version":"1"})"}},
+                  cancelled, {});
+    QFile fixture(fixture_path);
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    const auto jar = fixture.readAll();
     for (const auto& kind : {"mod", "resourcepack"}) {
-      const auto plan = content_plan(kind, "content");
+      const QByteArray payload = QByteArrayView(kind) == "mod" ? jar : QByteArray("content");
+      const auto plan = content_plan(kind, payload);
       const auto prepared = operation.check_content_install("fixture", plan);
       const auto records = QJsonArray::fromVariantList(prepared.value("records").toList());
       const auto fingerprint =
@@ -2377,7 +2384,7 @@ class ContentTest : public QObject {
               .left(24);
       const auto relative = records.first().toObject()["path"].toString();
       const auto target = game + "/versions/fixture/" + relative;
-      put(game + "/versions/fixture/.content-" + fingerprint + "/files/" + relative, "content");
+      put(game + "/versions/fixture/.content-" + fingerprint + "/files/" + relative, payload);
       put(target, "old");
       QVERIFY(!operation.check_content_install("fixture", plan)
                    .value("conflicts")
@@ -2390,7 +2397,7 @@ class ContentTest : public QObject {
       spec["replace"] = true;
       operation.install_content(spec);
       QCOMPARE(file_digest(target, "sha1", cancelled),
-               QCryptographicHash::hash("content", QCryptographicHash::Sha1).toHex());
+               QCryptographicHash::hash(payload, QCryptographicHash::Sha1).toHex());
       cancelled->store(true);
       QVERIFY_EXCEPTION_THROWN(operation.install_content(spec), std::runtime_error);
       cancelled->store(false);

@@ -99,8 +99,7 @@ QList<GameResource> content_downloads(const QVariantMap& prepared) {
 }  // namespace
 QJsonArray GameOperations::content_records(const QVariantMap& plan) {
   const auto files = plan.value("files").toList();
-  if (files.isEmpty() || files.size() > 128)
-    invalid_content(QCoreApplication::translate("Bugg", "内容安装计划无效"));
+  if (files.isEmpty()) invalid_content(QCoreApplication::translate("Bugg", "内容安装计划无效"));
   QJsonArray records;
   QSet<QString> names;
   for (const auto& value : files) {
@@ -468,9 +467,8 @@ QVariantMap GameOperations::install_content(const QVariantMap& specification,
     }
     content_transfers_.remove(archive);
     const auto entries = archive_entries(archive, cancelled_, false);
-    if (QFileInfo(archive).size() > 64 * 1024 * 1024 ||
-        (!entries.contains("optifine/OptiFineTransformationService.class") &&
-         !entries.contains("optifine/OptiFineClassTransformer.class")))
+    if (!entries.contains("optifine/OptiFineTransformationService.class") &&
+        !entries.contains("optifine/OptiFineClassTransformer.class"))
       invalid_content(QCoreApplication::translate("Bugg", "下载的文件不是有效的 OptiFine 核心"));
     const auto hashes = file_digests(archive, {"sha1", "sha256"}, cancelled_);
     file["hashes"] = QVariantMap{{"sha1", QString::fromLatin1(hashes.value("sha1"))},

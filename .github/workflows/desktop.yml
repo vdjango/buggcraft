@@ -117,6 +117,7 @@ jobs:
             complete_client_zip_import_uses_existing_transaction \
             large_mod_jar_can_be_inspected \
             large_signed_manifest_keeps_main_attributes \
+            deeply_nested_mod_jars_are_scanned \
             pack_mod_metadata_accepts_ownerless_forge_dependencies_and_fabric_descriptions
       - name: Stage native bridge and package
         shell: bash

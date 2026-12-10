@@ -237,7 +237,6 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
   QJsonArray candidates;
   QMap<QString, QJsonObject> candidate_records;
   QMap<QString, QString> candidate_paths;
-  qint64 candidate_bytes = 0;
   QString repair_error;
   struct Search {
     QString publisher, project, pinned, replaces;
@@ -356,8 +355,7 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
         if (downloaded.contains(key)) continue;
         downloaded.insert(key);
         const auto size = selected["fileSize"].toInteger();
-        if (size <= 0 || candidate_bytes + size > 128 * 1024 * 1024) continue;
-        candidate_bytes += size;
+        if (size <= 0) continue;
         const auto path = safe_path(overlay, ".dependency-candidates/" + key + ".jar");
         resources_.fetch({{QUrl(selected["downloads"].toArray().first().toString()), path,
                            selected["hashes"].toObject()["sha1"].toString().toLatin1(), size}});

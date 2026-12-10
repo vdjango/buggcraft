@@ -2195,6 +2195,33 @@ class RuntimeTest : public QObject {
     QCOMPARE(mods.first().toObject()["version_resolved"].toString(), "1.2.3");
     QCOMPARE(archive_read(path, "META-INF/MANIFEST.MF", cancelled), manifest);
   }
+  void deeply_nested_mod_jars_are_scanned() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto cancelled = std::make_shared<std::atomic_bool>(false);
+    QByteArray nested;
+    for (int level = 6; level >= 0; --level) {
+      QMap<QString, QByteArray> entries;
+      const auto id = QString("nested_%1").arg(level);
+      QJsonObject metadata{{"id", id}, {"version", "1"}};
+      if (!nested.isEmpty()) {
+        const auto member = "META-INF/jars/" + id + ".jar";
+        metadata["jars"] = QJsonArray{QJsonObject{{"file", member}}};
+        entries[member] = nested;
+      }
+      entries["fabric.mod.json"] = QJsonDocument(metadata).toJson(QJsonDocument::Compact);
+      const auto path = root.filePath(id + ".jar");
+      archive_write(path, {}, entries, cancelled, {});
+      QFile archive(path);
+      QVERIFY(archive.open(QIODevice::ReadOnly));
+      nested = archive.readAll();
+    }
+    ResourceClient resources({}, cancelled, {});
+    DependencyFacts facts(root.filePath("cache"), resources, {}, cancelled);
+    const auto mods = facts.local(root.filePath("nested_0.jar"))["mods"].toArray();
+    QCOMPARE(mods.size(), 7);
+    QCOMPARE(mods.last().toObject()["mod_id"].toString(), "nested_6");
+  }
   void workspace_archive_and_pack_profiles_are_readable() {
     if (!qEnvironmentVariableIsSet("BUGG_TEST_WORKSPACE_ARCHIVES"))
       QSKIP("Explicit user archive inspection");
