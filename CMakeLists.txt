@@ -61,9 +61,6 @@ add_library(bugg_zip STATIC third_party/miniz/miniz.c third_party/miniz/miniz_td
 target_include_directories(bugg_zip PUBLIC third_party/miniz)
 target_compile_definitions(bugg_zip PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 set(bugg_dependency_default "${CMAKE_CURRENT_SOURCE_DIR}/third_party/dependency_core")
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../bugg-source/native/dependency_core/CMakeLists.txt")
-    set(bugg_dependency_default "${CMAKE_CURRENT_SOURCE_DIR}/../bugg-source/native/dependency_core")
-endif()
 set(BUGG_DEPENDENCY_CORE_DIR "${bugg_dependency_default}"
     CACHE PATH "Source-owned standalone dependency facts/constraint kernel")
 add_subdirectory("${BUGG_DEPENDENCY_CORE_DIR}" "dependency-core")
