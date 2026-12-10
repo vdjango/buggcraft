@@ -23,8 +23,8 @@ class MultiplayerService : public QObject {
   /// reports. Only official managed node.add carries it, never a username/token.
   void set_usage_event(const QJsonObject& event);
   /// GUI, called by GameRuntime after explicit consent and archive collection.
-  /// Requires a managed official identity; bridge renews/verifies authentication,
-  /// validates the receipt. Completion releases the runtime-owned temporary ZIP.
+  /// The bridge posts anonymously to the official service and validates the receipt.
+  /// Completion releases the runtime-owned temporary ZIP.
   void submit_feedback(const QString& message, const QString& expected, const QString& contact,
                        const QString& archive);
   /// 首帧后恢复加密授权；成功后每次启动由原生 RouteSelector 重新测延迟。

@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: vdjango/minecraft-tunnel-native
-          ref: 1c7d9de136bfa2fe327f725bd0fd944d761b1eb7
+          ref: c7d9182fcbc826d8ac8667020efff8e79b4c9ff6
           path: minecraft-tunnel-native
       - uses: actions/setup-python@v5
         if: vars.BUGG_RELEASE_QT_ROOT == ''

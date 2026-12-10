@@ -52,6 +52,11 @@ QString response_error(const QJsonObject& result, const QString& error) {
   if (!code.isEmpty()) return message.isEmpty() ? code : code + ": " + message;
   return message.isEmpty() ? error : message;
 }
+bool device_authorization_rejected(const QString& error) {
+  return error == "Control operation rejected: revoked" ||
+         error == "Control operation rejected: unauthorized" ||
+         error.contains("account-device-inactive") || error.contains("grant-revoked");
+}
 double measured_latency_ms(const QJsonValue& value) {
   const double number = value.toDouble(-1);
   return value.isDouble() && std::isfinite(number) && number >= 0 && number <= 1000000 ? number
@@ -104,7 +109,9 @@ MultiplayerService::MultiplayerService(HttpClient* http, QString cache, QString 
     if (closing_ && !busy()) emit drained();
   });
   connect(&bridge_, &NativeBridge::disconnected, this, [this](const QString& error) {
-    ++generation_;
+    const auto state = status_.value("state").toString();
+    const bool authorizing = state == "authorizing" || restoring_ || renewing_;
+    if (!authorizing) ++generation_;
     ++room_generation_;
     pending_room_.clear();
     pending_invites_.clear();
@@ -122,7 +129,7 @@ MultiplayerService::MultiplayerService(HttpClient* http, QString cache, QString 
     preparation_ = {};
     preparation_pending_ = false;
     room_probe_ = false;
-    status_ = {{"state", "signedOut"}, {"error", error}};
+    if (!authorizing && state != "signedOut") status_ = {{"state", "signedOut"}, {"error", error}};
     emit changed();
   });
   connect(http_, &HttpClient::response, this,
@@ -157,11 +164,6 @@ void MultiplayerService::submit_feedback(const QString& message, const QString& 
     reject(tr("启动器正在关闭，请稍后重试"));
     return;
   }
-  if (origin_ != default_origin() || node_.isEmpty() || status_.value("state") != "ready" ||
-      !profile_.contains("control")) {
-    reject(tr("请先登录官方 Bugg 服务，或导出日志后手动提交；自建服务的身份不能提交官方反馈"));
-    return;
-  }
   if (message.trimmed().isEmpty() || expected.trimmed().isEmpty() ||
       message.toUtf8().size() > 8000 || expected.toUtf8().size() > 4000 ||
       contact.toUtf8().size() > 320) {
@@ -175,17 +177,15 @@ void MultiplayerService::submit_feedback(const QString& message, const QString& 
     reject(tr("问题、期望与联系方式合计过长，请简述问题后重试"));
     return;
   }
-  const auto generation = generation_;
   feedback_ = {{"busy", true}};
   emit changed();
   bridge_.call(
       "feedback.submit",
-      {{"node", node_},
-       {"origin", default_origin()},
+      {{"origin", default_origin()},
        {"archive", archive},
        {"consent", true},
        {"metadata", metadata}},
-      [this, id, generation, archive](const QJsonObject& result, const QString& error) {
+      [this, id, archive](const QJsonObject& result, const QString& error) {
         emit feedback_finished(archive);
         if (closing_) return;
         const bool accepted = error.isEmpty() && result["accepted"].toBool() && result["id"] == id;
@@ -193,20 +193,23 @@ void MultiplayerService::submit_feedback(const QString& message, const QString& 
             accepted ? QString{}
                      : (error.isEmpty() ? tr("反馈尚未收到确认，请重试或导出日志") : error);
         feedback_ = {{"busy", false}, {"id", accepted ? id : QString{}}, {"error", detail}};
-        record_diagnostic("feedback.completed", {{"accepted", accepted},
-                                                 {"id", id},
-                                                 {"error", detail},
-                                                 {"identity_changed", generation != generation_}});
+        record_diagnostic("feedback.completed",
+                          {{"accepted", accepted}, {"id", id}, {"error", detail}});
         emit changed();
       });
 }
 void MultiplayerService::report(const QString& error) {
   if (closing_) return;
   record_diagnostic("multiplayer.error", {{"error", error.left(4000)}});
-  if (!renewing_ && !node_.isEmpty() &&
-      (error.contains("account-device-inactive") || error.contains("grant-revoked"))) {
-    expire_authorization(error);
+  if (!renewing_ && !node_.isEmpty() && device_authorization_rejected(error)) {
+    expire_authorization(tr("节点授权已失效，请重新登录"));
     return;
+  }
+  if (!node_.isEmpty() &&
+      (error == "Control identity expired; sign in again" ||
+       error == "Control operation rejected: expired") &&
+      QDateTime::currentDateTimeUtc() >= renewal_retry_) {
+    renew_profile();
   }
   status_["error"] = error.left(300);
   emit changed();
@@ -236,8 +239,6 @@ void MultiplayerService::post(const QString& path, const QJsonObject& body,
 }
 QVariantMap MultiplayerService::status() const {
   auto result = status_;
-  result["feedbackAvailable"] = origin_ == default_origin() && !node_.isEmpty() &&
-                                status_.value("state") == "ready" && profile_.contains("control");
   const auto claims = token_claims(profile_);
   const auto grant_expiry = claims["g"].toObject()["e"].toInteger(claims["e"].toInteger());
   result["authorized"] = grant_expiry > QDateTime::currentSecsSinceEpoch();
@@ -260,9 +261,13 @@ void MultiplayerService::login(const QString& origin) {
     return;
   }
   const auto selected_origin = url.adjusted(QUrl::RemovePath).toString();
-  if (selected_origin == origin_ && !profile_.isEmpty()) {
+  const auto claims = token_claims(profile_);
+  const auto now = QDateTime::currentSecsSinceEpoch();
+  const auto token_expiry = claims["e"].toInteger();
+  const auto grant_expiry = claims["g"].toObject()["e"].toInteger(token_expiry);
+  if (selected_origin == origin_ && grant_expiry > now) {
     status_.remove("error");
-    if (token_claims(profile_)["e"].toInteger() > QDateTime::currentSecsSinceEpoch())
+    if (token_expiry > now)
       connect_profile();
     else
       renew_profile();
@@ -382,6 +387,10 @@ void MultiplayerService::connect_profile() {
           return;
         }
         const auto detail = response_error(result, error);
+        if (device_authorization_rejected(detail)) {
+          expire_authorization(tr("节点授权已失效，请重新登录"));
+          return;
+        }
         const auto previous = node_;
         if (!result["node"].toString().isEmpty() || !connected) node_ = result["node"].toString();
         if (!previous.isEmpty() && previous != node_) {
@@ -487,6 +496,11 @@ void MultiplayerService::persist() {
 void MultiplayerService::renew_profile() {
   if (closing_ || renewing_ || request_ || profile_.isEmpty()) return;
   renewing_ = true;
+  if (node_.isEmpty()) {
+    status_["state"] = "connecting";
+    status_.remove("error");
+    emit changed();
+  }
   const auto claims = token_claims(profile_);
   const auto failed = [this, claims](const QString& error) {
     renewing_ = false;

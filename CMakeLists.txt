@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-set(BUGG_BUILD_VERSION "2.0.4-alpha.3" CACHE STRING "Application version for this build")
+set(BUGG_BUILD_VERSION "2.0.4-alpha.4" CACHE STRING "Application version for this build")
 if(NOT BUGG_BUILD_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta|rc|dev)\\.[0-9]+)?$")
     message(FATAL_ERROR "BUGG_BUILD_VERSION must be a numeric version or supported prerelease")
 endif()
@@ -256,6 +256,8 @@ if(BUILD_TESTING)
             create_with_closed_world_restores_form_state
             native_bridge_prioritizes_only_unsent_background_requests
             node_login_retry_and_cancellation_keep_one_authorization
+            revoked_bridge_device_can_open_a_new_browser_login
+            feedback_without_login_reaches_the_native_uploader
             node_browser_approval_leaves_waiting_and_connects
             node_restore_renews_or_returns_to_authorization
             node_poll_invalid_response_stops_waiting

@@ -31,7 +31,7 @@ ModalSurface {
             }
             UiText {
                 Layout.fillWidth: true
-                text: qsTr("请说明遇到的问题，以及你期望的结果。")
+                text: qsTr("无需登录。请说明遇到的问题，以及你期望的结果。")
                 wrapMode: Text.Wrap
             }
             TextAreaField {
@@ -76,11 +76,6 @@ ModalSurface {
             }
             NoticeBanner {
                 Layout.fillWidth: true
-                visible: !root.service || !root.service.status.feedbackAvailable
-                text: qsTr("在线提交需要登录官方 Bugg 账号。也可返回导出日志，手动提交。")
-            }
-            NoticeBanner {
-                Layout.fillWidth: true
                 visible: root.submitted && !root.busy && (!!root.result.error || !!root.collection.error || (!!root.result.id && root.result.id !== root.previousId))
                 text: root.result.error || root.collection.error || qsTr("反馈已收到，编号：%1").arg(root.result.id || "")
             }
@@ -89,7 +84,7 @@ ModalSurface {
                 Layout.fillWidth: true
                 Layout.maximumWidth: Number.POSITIVE_INFINITY
                 text: root.busy ? qsTr("正在整理并提交…") : qsTr("提交问题与日志")
-                enabled: !!root.runtime && !!root.service && !!root.service.status.feedbackAvailable && !root.busy && consent.checked && problem.text.trim().length > 0 && expected.text.trim().length > 0
+                enabled: !!root.runtime && !!root.service && !root.busy && consent.checked && problem.text.trim().length > 0 && expected.text.trim().length > 0
                 onClicked: {
                     root.previousId = root.result.id || "";
                     root.submitted = true;

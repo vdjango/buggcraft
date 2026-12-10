@@ -37,7 +37,7 @@ ColumnLayout {
         Layout.alignment: Qt.AlignHCenter
         enabled: root.status.state !== "connecting" && (root.status.state !== "authorizing" || !!root.status.verificationUrl)
         objectName: "nodeBrowserLoginButton"
-        text: root.status.state === "connecting" ? qsTr("正在连接…") : root.status.authorized ? qsTr("重试连接") : root.status.state === "authorizing" ? qsTr("重新打开授权页面") : qsTr("浏览器登录")
+        text: root.status.state === "connecting" ? qsTr("正在连接…") : root.status.state === "authorizing" ? qsTr("重新打开授权页面") : root.status.authorizationExpired ? qsTr("重新登录") : root.status.authorized ? qsTr("重试连接") : qsTr("浏览器登录")
 
         onClicked: root.loginRequested()
     }

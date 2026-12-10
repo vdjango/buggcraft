@@ -3559,6 +3559,46 @@ class RuntimeTest : public QObject {
     nodes.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(!nodes.busy(), 5000);
   }
+  void revoked_bridge_device_can_open_a_new_browser_login() {
+    QTemporaryDir root;
+    AuthHttp http;
+    BrowserProbe browser;
+    MultiplayerService nodes(&http, root.path(), root.filePath("missing-bridge"));
+    nodes.node_ = "old-node";
+    nodes.status_["state"] = "ready";
+    nodes.report("Control operation rejected: revoked");
+    QCOMPARE(nodes.status().value("state").toString(), "signedOut");
+    QVERIFY(nodes.status().value("authorizationExpired").toBool());
+    nodes.login();
+    QCOMPARE(nodes.status().value("state").toString(), "authorizing");
+    QCOMPARE(http.requests.size(), 1);
+    QCOMPARE(http.requests.first().url.path(), "/api/launcher/start");
+    emit nodes.bridge_.disconnected("previous bridge stopped");
+    QCOMPARE(nodes.status().value("state").toString(), "authorizing");
+    const auto url = http.requests.first().url.resolved(QUrl("/account/access?launcher=new"));
+    http.answer({{"id", "new"}, {"nonce", "nonce"}, {"verification_uri", url.toString()}});
+    QCOMPARE(browser.urls, (QList<QUrl>{url}));
+    nodes.shutdown();
+    QTRY_VERIFY(!nodes.busy());
+  }
+  void feedback_without_login_reaches_the_native_uploader() {
+    QTemporaryDir root;
+    AuthHttp http;
+    const auto executable = qEnvironmentVariable("BUGG_TEST_FEEDBACK_BRIDGE", native_test_engine());
+    QVERIFY(QFileInfo::exists(executable));
+    MultiplayerService service(&http, root.path(), executable);
+    service.status_["authorizationExpired"] = true;
+    QSignalSpy finished(&service, &MultiplayerService::feedback_finished);
+    service.submit_feedback("Startup failed", "Start successfully", "",
+                            root.filePath("missing.zip"));
+    service.login();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY2(service.feedback().value("error").toString().contains("ZIP"),
+             qPrintable(service.feedback().value("error").toString()));
+    QCOMPARE(service.status().value("state").toString(), "authorizing");
+    service.shutdown();
+    QTRY_VERIFY(!service.busy());
+  }
   void node_browser_approval_leaves_waiting_and_connects() {
     QTemporaryDir root;
     AuthHttp http;
@@ -3707,6 +3747,10 @@ class RuntimeTest : public QObject {
                                                                     : "timeout"}},
                   scenario == "unauthorized" ? 401 : 503);
       QVERIFY(nodes.status().value("authorizationExpired").toBool());
+      nodes.login();
+      QCOMPARE(http.requests.last().url.path(), "/api/launcher/start");
+      QCOMPARE(nodes.status().value("state").toString(), "authorizing");
+      nodes.logout(false);
     } else {
       http.answer(
           {{ "message",
