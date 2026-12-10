@@ -1,23 +1,14 @@
-name: Build native macOS and Linux packages
+name: Cross-build Apple Silicon test package on Intel macOS
 on:
   push:
     branches: ['test/macos-alpha7-arm64-build-20261211']
-  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
-  desktop:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-26
-            platform: macos-arm64
-            qt_host: mac
-            qt_arch: clang_64
-            cpu: arm64
-    runs-on: ${{ matrix.os }}
+  arm64:
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -31,125 +22,88 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Linux desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libssl-dev libcurl4-openssl-dev libgl1-mesa-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 fonts-noto-cjk xvfb patchelf
-      - name: macOS crypto
-        if: runner.os == 'macOS'
-        run: brew install openssl@3 ninja
-      - uses: actions/checkout@v4
-        with:
-          repository: vdjango/minecraft-tunnel-native
-          ref: c7d9182fcbc826d8ac8667020efff8e79b4c9ff6
-          path: native-bridge-source
-      - name: Build and test the desktop bridge
-        shell: bash
-        working-directory: native-bridge-source
-        run: |
-          python -m pip install -r requirements.txt
-          python scripts/fetch_deps.py
-          options=()
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            options+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cpu }} "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
-          fi
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${options[@]}"
-          cmake --build build --target buggcraft-core buggcraft-bridge buggcraft-bridge-library buggcraft-control-http-probe --parallel 3
-          ctest --test-dir build -R '^control_https$' --output-on-failure
-          cmake --install build --prefix package
-          python scripts/release_assets.py package --runner macos-15 --version 0.3.13-dev.${{ github.run_number }} --output "$GITHUB_WORKSPACE/native-bridge-archive"
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.1'
-          host: ${{ matrix.qt_host }}
-          arch: ${{ matrix.qt_arch }}
+          host: mac
+          arch: clang_64
           modules: qtmultimedia qtimageformats qtshadertools
           cache: true
-      - name: Configure native application
+      - name: Build ARM64 OpenSSL
         shell: bash
         run: |
-          options=()
-          testing=OFF
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            testing=ON
-            options+=("-DCMAKE_OSX_ARCHITECTURES=${{ matrix.cpu }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DOPENSSL_USE_STATIC_LIBS=ON "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
-          fi
-          cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING="$testing" -DBUGG_DESKTOP_PACKAGE=ON '-DBUGG_LANGUAGE_ASSET_VERSION=${{ steps.version.outputs.value }}' "${options[@]}"
-      - name: Build and deploy Qt application
+          brew install ninja
+          brew info --json=v2 openssl@3 > openssl-formula.json
+          python - <<'PY'
+          import hashlib
+          import json
+          import urllib.request
+          from pathlib import Path
+          source = json.loads(Path('openssl-formula.json').read_text())['formulae'][0]['urls']['stable']
+          urllib.request.urlretrieve(source['url'], 'openssl-source.tar.gz')
+          assert hashlib.sha256(Path('openssl-source.tar.gz').read_bytes()).hexdigest() == source['checksum']
+          PY
+          mkdir openssl-source
+          tar -xzf openssl-source.tar.gz --strip-components=1 -C openssl-source
+          cd openssl-source
+          perl Configure darwin64-arm64-cc no-shared no-tests --prefix="$GITHUB_WORKSPACE/cross-openssl" --libdir=lib
+          make -j3 build_libs
+          make install_dev
+      - name: Build ARM64 launcher
         shell: bash
         run: |
+          cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUGG_DESKTOP_PACKAGE=ON '-DBUGG_LANGUAGE_ASSET_VERSION=${{ steps.version.outputs.value }}' -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DOPENSSL_USE_STATIC_LIBS=ON "-DOPENSSL_ROOT_DIR=$GITHUB_WORKSPACE/cross-openssl"
           cmake --build build-desktop --target bugg bugg_presentationplugin --parallel 3
           cmake --install build-desktop --prefix "$PWD/deployed"
-      - name: Test macOS storage and content compatibility
-        if: runner.os == 'macOS'
+      - name: Recover the previously tested ARM64 native bridge
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          cmake -S third_party/dependency_core -B dependency-core-test -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build dependency-core-test --parallel 2
-          ctest --test-dir dependency-core-test --output-on-failure
-          cmake --build build-desktop --target startup_storage_test catalog_test content_test runtime_test --parallel 3
-          ctest --test-dir build-desktop -R '^(startup_storage|catalogs|qml_component_boundaries)$' --output-on-failure
-          build-desktop/content_test \
-            defaults_overrides_guidance_and_stale_categories \
-            guided_creation_uses_hidden_publication_and_retry \
-            online_pack_uses_existing_import_transaction
-          export BUGG_TEST_FEEDBACK_BRIDGE="$PWD/native-bridge-source/build/buggcraft-bridge"
-          build-desktop/runtime_test \
-            revoked_bridge_device_can_open_a_new_browser_login \
-            node_restore_renews_or_returns_to_authorization \
-            feedback_without_login_reaches_the_native_uploader \
-            resource_download_retries_skipped_origin_if_fallback_lacks_file \
-            storage_choices_apply_immediately_and_survive_portable_relocation \
-            complete_client_zip_import_uses_existing_transaction \
-            large_mod_jar_can_be_inspected \
-            large_signed_manifest_keeps_main_attributes \
-            deeply_nested_mod_jars_are_scanned \
-            pack_mod_metadata_accepts_ownerless_forge_dependencies_and_fabric_descriptions
-      - name: Stage native bridge and package
+          gh run download 48585316662 --repo vdjango/buggcraft --name Bugg-v2.0.4-alpha.6-macos-arm64 --dir prior-arm64
+          ditto -x -k prior-arm64/Bugg-native-macos-arm64.zip prior-arm64/expanded
+          prior="$PWD/prior-arm64/expanded/Bugg.app"
+          mkdir -p recovered-native/runtime
+          cp -R "$prior/Contents/MacOS/native/." recovered-native/runtime/
+          cp -R "$prior/Contents/Resources/NativeRuntime/." recovered-native/runtime/
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          info = Path('recovered-native/runtime/share/buggcraft-native/build-info.json')
+          info.parent.mkdir(parents=True, exist_ok=True)
+          info.write_text(json.dumps({'commit': 'c7d9182fcbc826d8ac8667020efff8e79b4c9ff6'}) + '\n')
+          PY
+          tar -czf recovered-native.tar.gz -C recovered-native runtime
+          shasum -a 256 recovered-native.tar.gz > recovered-native.tar.gz.sha256
+      - name: Stage and verify the ARM64 package
         shell: bash
         run: |
-          python tools/stage_desktop_release.py --platform '${{ matrix.platform }}' --version '${{ steps.version.outputs.value }}' --native-archive native-bridge-archive/*.tar.gz
-      - name: Verify deployed application without Qt SDK paths
-        shell: bash
-        run: |
-          unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH LD_LIBRARY_PATH DYLD_LIBRARY_PATH
-          # Validate the actual distributable, rather than the pre-ZIP directory.
-          mv deployed-desktop deployed-before-archive
-          mkdir deployed-desktop
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            ditto -x -k 'desktop-release/Bugg-native-${{ matrix.platform }}.zip' deployed-desktop
-            test -f deployed-desktop/Bugg.app/Contents/Info.plist
-            codesign --verify --deep --strict deployed-desktop/Bugg.app
-          else
-            unzip -q 'desktop-release/Bugg-native-${{ matrix.platform }}.zip' -d deployed-desktop
-          fi
-          mv "$QT_ROOT_DIR" "$QT_ROOT_DIR.build-only"
-          trap 'mv "$QT_ROOT_DIR.build-only" "$QT_ROOT_DIR"' EXIT
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            deployed-desktop/Bugg.app/Contents/MacOS/native/bin/buggcraft-bridge --native-bridge --version
-            export QT_DEBUG_PLUGINS=1
-            if ! deployed-desktop/Bugg.app/Contents/MacOS/bugg --theme classic --capture "$PWD/desktop-classic.png"; then
-              lldb --batch -o run -k 'thread backtrace all' -- deployed-desktop/Bugg.app/Contents/MacOS/bugg --theme classic --capture "$PWD/desktop-classic.png" || true
-              exit 1
-            fi
-            deployed-desktop/Bugg.app/Contents/MacOS/bugg --theme panel --capture "$PWD/desktop-panel.png"
-          else
-            deployed-desktop/native/bin/buggcraft-bridge --native-bridge --version
-            xvfb-run -a deployed-desktop/bugg --theme classic --capture "$PWD/desktop-classic.png"
-            xvfb-run -a deployed-desktop/bugg --theme panel --capture "$PWD/desktop-panel.png"
-          fi
+          python tools/stage_desktop_release.py --platform macos-arm64 --version '${{ steps.version.outputs.value }}' --native-archive recovered-native.tar.gz
+          codesign --verify --deep --strict deployed-desktop/Bugg.app
+          test "$(lipo -archs deployed-desktop/Bugg.app/Contents/MacOS/bugg)" = arm64
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          Path('cross-build.json').write_text(json.dumps({
+              'platform': 'macos-arm64',
+              'version': '${{ steps.version.outputs.value }}',
+              'product_source': 'cc3cb9c7c296501f59b8ea3022103fd6c354f23f',
+              'build_host': 'macos-15-intel',
+              'native_bridge_source': 'c7d9182fcbc826d8ac8667020efff8e79b4c9ff6',
+              'native_bridge_artifact_run': 48585316662,
+              'arm64_execution': 'pending physical Mac verification'
+          }, indent=2) + '\n')
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: Bugg-v${{ steps.version.outputs.value }}-${{ matrix.platform }}
+          name: Bugg-v${{ steps.version.outputs.value }}-macos-arm64
           path: desktop-release/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: desktop-verification-${{ matrix.platform }}
+          name: arm64-cross-build-evidence
           path: |
-            desktop-classic.png
-            desktop-panel.png
             desktop-deployment.json
+            cross-build.json
           if-no-files-found: warn
