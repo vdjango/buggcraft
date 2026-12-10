@@ -1749,7 +1749,7 @@ class RuntimeTest : public QObject {
       runtime.select_game_root(QUrl::fromLocalFile(portable + "/game").toString());
       QCOMPARE(runtime.game_root(), portable + "/game");
       QTRY_COMPARE_WITH_TIMEOUT(runtime.instances().size(), 1, 5000);
-      QVERIFY(runtime.set_game_setting("", "memoryMB", 3072));
+      QVERIFY(runtime.set_game_setting("", "memoryMB", 512));
       QVERIFY(runtime.set_preference("agreementRevision", "2026-11-16"));
       QTRY_VERIFY_WITH_TIMEOUT(!runtime.busy(), 5000);
       write_json(portable + "/.buggcraft/marker.json", {{"value", 42}});
@@ -1787,7 +1787,7 @@ class RuntimeTest : public QObject {
     QCOMPARE(reopened.game_root(), moved + "/game");
     QTRY_COMPARE_WITH_TIMEOUT(reopened.instances().size(), 1, 5000);
     QCOMPARE(reopened.instances().first().toMap().value("id").toString(), "bundled");
-    QCOMPARE(reopened.instance_settings("bundled").value("memoryMB").toInt(), 3072);
+    QCOMPARE(reopened.instance_settings("bundled").value("memoryMB").toInt(), 512);
     QVERIFY(reopened.preferences().value("backgroundOnPages").toBool());
     QCOMPARE(reopened.preferences().value("agreementRevision").toString(), "2026-11-16");
     QSignalSpy drained(&reopened, &GameRuntime::drained);
