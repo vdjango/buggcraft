@@ -342,6 +342,14 @@ void GameRuntime::refresh_environment() {
         emit environment_changed();
       });
 }
+void GameRuntime::refresh_memory() {
+  if (closing_ || initializing_) return;
+  const auto memory = memory_snapshot();
+  for (auto it = memory.cbegin(); it != memory.cend(); ++it) environment_[it.key()] = it.value();
+  environment_["automaticMemoryMB"] = automatic_memory_mb(memory);
+  environment_["maximumMemoryMB"] = memory_limit_mb(memory);
+  emit environment_changed();
+}
 void GameRuntime::select_cache_root(const QString& url) {
   const auto destination = QDir(local_path(url)).absolutePath();
   if (destination == cache_root_) return;

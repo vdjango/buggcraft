@@ -62,8 +62,7 @@ Json check(const Json& input) {
   const auto& environment = input.at("environment");
   const auto loader = environment.at("loader").get<std::string>();
   const auto& artifacts = input.at("artifacts");
-  if (!artifacts.is_array() || artifacts.size() > 4096)
-    throw std::invalid_argument("artifact_budget");
+  if (!artifacts.is_array()) throw std::invalid_argument("invalid_artifacts");
   Json issues = Json::array();
   Json runtime_locators = Json::array();
   std::map<std::string, std::vector<Provider>> providers;
@@ -87,7 +86,6 @@ Json check(const Json& input) {
     Json mod;
   };
   std::vector<Declaration> declarations;
-  std::size_t dependency_count = 0;
   // Forge JarJar selects one library coordinate satisfying all parent ranges.
   // Different packaging bytes of that selected library are not duplicate root mods.
   std::set<std::string> ignored_containers;
@@ -207,7 +205,7 @@ Json check(const Json& input) {
     if (facts.value("status", "") != "complete_declared")
       issues.push_back(issue("incomplete_metadata", digest, {}, {}, nullptr, "warning"));
     const auto& mods = facts.at("mods");
-    if (!mods.is_array() || mods.size() > 8192) throw std::invalid_argument("mod_budget");
+    if (!mods.is_array()) throw std::invalid_argument("invalid_mods");
     const bool has_neo = std::any_of(mods.begin(), mods.end(), [](const Json& m) {
       return m.value("loader", "") == "neoforge";
     });
@@ -272,8 +270,6 @@ Json check(const Json& input) {
           providers[alias.get<std::string>()].push_back(
               {digest, resolved, identity, container == "root", true});
       declarations.push_back({digest, identity, mod});
-      dependency_count += mod.value("dependencies", Json::array()).size();
-      if (dependency_count > 65536) throw std::invalid_argument("dependency_budget");
     }
     if (!active && has_unignored_container)
       issues.push_back(issue("no_active_loader_metadata", digest, {}, {}, nullptr, "warning"));
@@ -425,18 +421,13 @@ Json check(const Json& input) {
           {"issues", issues},
           {"runtime_verified", false}};
 }
-Json parse(std::string_view input) {
-  if (input.size() > 8 * 1024 * 1024) throw std::invalid_argument("input_budget");
-  return Json::parse(input);
-}
 }  // namespace
-std::string check_json(std::string_view input) { return check(parse(input)).dump(); }
+std::string check_json(std::string_view input) { return check(Json::parse(input)).dump(); }
 std::string solve_json(std::string_view raw) {
-  auto input = parse(raw);
+  auto input = Json::parse(raw);
   const auto initial = input.at("artifacts");
   const auto candidates = input.value("candidates", Json::array());
-  if (candidates.size() > 128 || initial.size() > 4096)
-    throw std::invalid_argument("candidate_budget");
+  if (candidates.size() > 128) throw std::invalid_argument("candidate_budget");
   std::set<std::string> seen;
   Json best;
   std::size_t steps = 0, best_cost = 129;

@@ -1,6 +1,5 @@
 #include "modules/game_install/infrastructure/dependency_facts.h"
 
-#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -12,7 +11,7 @@
 
 namespace bugg {
 namespace {
-constexpr auto kNativeParser = "native-1.4.3";
+constexpr auto kNativeParser = "native-1.4.4";
 QMap<QString, QByteArray> read_members(const QString& path, const Cancellation& cancelled,
                                        QStringList* listed = nullptr) {
   const auto entries = archive_entries(path, cancelled, false);
@@ -23,7 +22,7 @@ QMap<QString, QByteArray> read_members(const QString& path, const Cancellation& 
         "META-INF/MANIFEST.MF", "META-INF/jarjar/metadata.json", "quilt.mod.json", "mcmod.info",
         "META-INF/services/net.minecraftforge.forgespi.locating.IModLocator",
         "META-INF/services/net.neoforged.neoforgespi.locating.IModFileCandidateLocator"}) {
-    if (entries.contains(name)) members[name] = archive_read(path, name, 1024 * 1024, cancelled);
+    if (entries.contains(name)) members[name] = archive_read(path, name, cancelled);
   }
   return members;
 }
@@ -62,26 +61,21 @@ QJsonObject DependencyFacts::parse(const QString& path, const QString& digest, q
   if (!temporary.isValid()) throw std::runtime_error("dependency_temporary_directory");
   struct Container {
     QString path, name;
-    int depth;
   };
-  QList<Container> pending{{path, "root", 0}};
-  qint64 consumed = 0;
-  int count = 0;
+  QList<Container> pending{{path, "root"}};
+  qsizetype nested_count = 0;
   int java_major = 0;
   bool partial = false;
   while (!pending.isEmpty()) {
     check_cancelled(cancelled_);
     const auto container = pending.takeFirst();
     java_major = qMax(java_major, archive_java_version(container.path, cancelled_));
-    if (++count > 129 || container.depth > 4) throw std::runtime_error("dependency_nested_budget");
     QStringList entries;
     const auto raw = read_members(container.path, cancelled_, &entries);
     QJsonObject members;
     for (auto member = raw.begin(); member != raw.end(); ++member) {
       const auto& bytes = member.value();
       members[member.key()] = QString::fromUtf8(bytes);
-      consumed += bytes.size();
-      if (consumed > 128 * 1024 * 1024) throw std::runtime_error("dependency_metadata_budget");
       evidence.append(QJsonObject{
           {"container_path", container.name},
           {"member_path", member.key()},
@@ -109,33 +103,27 @@ QJsonObject DependencyFacts::parse(const QString& path, const QString& digest, q
       issues.append(issue);
       partial = true;
     }
-    if (container.depth == 0 && result["mods"].toArray().isEmpty()) partial = true;
+    if (container.name == "root" && result["mods"].toArray().isEmpty()) partial = true;
     QSet<QString> seen_nested;
     for (const auto& nested : result["nested"].toArray()) {
       const auto name = nested.toString();
       if (seen_nested.contains(name)) continue;
       seen_nested.insert(name);
-      if (container.depth >= 4 || pending.size() + count >= 129)
-        throw std::runtime_error("dependency_nested_budget");
       safe_path(temporary.path(), name);
       if (!entries.contains(name)) throw std::runtime_error("dependency_nested_missing");
-      const auto bytes =
-          archive_read(container.path, name,
-                       qMin<qint64>(32 * 1024 * 1024, 128 * 1024 * 1024 - consumed), cancelled_);
-      consumed += bytes.size();
+      const auto bytes = archive_read(container.path, name, cancelled_);
       evidence.append(QJsonObject{
           {"container_path", container.name},
           {"member_path", name},
           {"sha256", QString::fromLatin1(
                          QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())},
           {"size", bytes.size()}});
-      const auto target =
-          safe_path(temporary.path(), QString::number(pending.size() + count) + ".jar");
+      const auto target = safe_path(temporary.path(), QString::number(++nested_count) + ".jar");
       QFile file(target);
       if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
         throw std::runtime_error("dependency_nested_write");
       file.close();
-      pending.append({target, container.name + "!/" + name, container.depth + 1});
+      pending.append({target, container.name + "!/" + name});
     }
   }
   return {{"artifact_sha256", digest},
@@ -152,12 +140,10 @@ QJsonObject DependencyFacts::parse(const QString& path, const QString& digest, q
 }
 QJsonObject DependencyFacts::local(const QString& path) {
   const QFileInfo info(path);
-  if (!info.isFile() || info.isSymLink() || info.size() > qint64(1024) * 1024 * 1024)
-    throw std::runtime_error("dependency_invalid_artifact");
+  if (!info.isFile() || info.isSymLink()) throw std::runtime_error("dependency_invalid_artifact");
   return parse(path, QString::fromLatin1(file_digest(path, "sha256", cancelled_)), info.size());
 }
 QJsonArray DependencyFacts::collect(const QMap<QString, QString>& files) {
-  if (files.size() > 4096) throw std::runtime_error("dependency_artifact_budget");
   QMap<QString, QJsonObject> facts;
   QMap<QString, QString> paths, hashes;
   QMap<QString, qint64> sizes;
@@ -165,11 +151,6 @@ QJsonArray DependencyFacts::collect(const QMap<QString, QString>& files) {
     check_cancelled(cancelled_);
     const QFileInfo info(it.value());
     if (!info.isFile() || info.isSymLink()) throw std::runtime_error("dependency_invalid_artifact");
-    if (info.size() > qint64(1024) * 1024 * 1024)
-      throw std::runtime_error(
-          (QCoreApplication::translate("Bugg", "模组文件超过 1 GiB 检查上限：%1")
-               .arg(info.fileName()))
-              .toStdString());
     const auto digest = QString::fromLatin1(file_digest(it.value(), "sha256", cancelled_));
     hashes[it.key()] = digest;
     paths[digest] = it.value();

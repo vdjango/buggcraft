@@ -12,6 +12,7 @@
 #include <QSet>
 #include <QTimer>
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 #include "contracts/download_sources.h"
@@ -451,7 +452,7 @@ QHash<QString, QString> ResourceClient::fetch(
       request.parallel_ranges = publisher.endsWith(".forgecdn.net");
       request.expected_size = pending.resource.size;
       request.maximum_bytes =
-          request.expected_size >= 0 ? request.expected_size + 1 : 1024LL * 1024 * 1024;
+          request.expected_size >= 0 ? request.expected_size : std::numeric_limits<qint64>::max();
       request.total_ms = 10 * 60 * 1000;
       request.first_byte_ms = 15000;
       if (!pending.trying_deferred && pending.attempt < pending.urls.size())

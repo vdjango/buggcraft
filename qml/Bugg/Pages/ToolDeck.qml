@@ -593,8 +593,13 @@ Item {
         id: instanceSettingsPage
         InstanceSettingsPage {
             enabled: !root.loadingInstances
+            Component.onCompleted: {
+                if (root.runtime)
+                    root.runtime.refresh_memory();
+            }
             configuration: {
                 root.settingsRevision;
+                root.environment;
                 return root.runtime ? root.runtime.instance_settings(root.currentInstance.id) : ({
                         automatic: true,
                         memoryMB: 4096
@@ -617,6 +622,10 @@ Item {
         id: gameSettingsPage
         InstanceSettingsPage {
             enabled: !root.loadingInstances
+            Component.onCompleted: {
+                if (root.runtime)
+                    root.runtime.refresh_memory();
+            }
             configuration: {
                 root.settingsRevision;
                 root.currentInstance;

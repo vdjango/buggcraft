@@ -97,7 +97,6 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
       check_cancelled(cancelled_);
       const auto relative = "mods/" + file.fileName();
       if (!original || !remove.contains(relative)) paths[relative] = file.absoluteFilePath();
-      if (paths.size() > 4096) throw std::runtime_error("dependency_artifact_budget");
     }
   };
   if (directory != overlay) scan(directory, true);
@@ -126,8 +125,7 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
           safe_path(root_, "libraries/" + artifact["path"].toString(maven_path(coordinate)));
       if (!QFileInfo::exists(path)) continue;
       const auto document =
-          QJsonDocument::fromJson(archive_read(path, "quilt.mod.json", 1024 * 1024, cancelled_))
-              .object();
+          QJsonDocument::fromJson(archive_read(path, "quilt.mod.json", cancelled_)).object();
       const auto loader = document["quilt_loader"].toObject();
       if (loader["id"] != "quilt_loader" || loader["version"] != environment["loader_version"])
         continue;

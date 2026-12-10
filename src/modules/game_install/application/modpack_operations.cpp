@@ -26,8 +26,7 @@ QJsonObject manifest_json(const QString& path, const QString& name) {
   const auto bytes = archive_read(path, name);
   QJsonParseError error;
   const auto document = QJsonDocument::fromJson(bytes, &error);
-  if (bytes.size() > 4 * 1024 * 1024 || error.error != QJsonParseError::NoError ||
-      !document.isObject())
+  if (error.error != QJsonParseError::NoError || !document.isObject())
     invalid_pack(QCoreApplication::translate("Bugg", "整合包清单无效"));
   return document.object();
 }
@@ -74,7 +73,7 @@ void validate_content_record(const QJsonObject& record, QSet<QString>& names) {
   }
   if (!record["embedded"].toBool()) {
     const auto urls = record["downloads"].toArray();
-    if (urls.isEmpty() || urls.size() > 16 || hashes["sha1"].toString().isEmpty())
+    if (urls.isEmpty() || hashes["sha1"].toString().isEmpty())
       invalid_pack(QCoreApplication::translate("Bugg", "整合包下载信息无效"));
     for (const auto& item : urls) {
       const QUrl url(item.toString());
@@ -195,7 +194,6 @@ ModpackPlan inspect_modpack(const QString& path, const Cancellation& cancelled) 
       plan.overrides = {"overrides/", "client-overrides/"};
     }
     QSet<QString> names;
-    qint64 total = 0;
     QSet<QString> expected{manifest};
     for (const auto& value : data["files"].toArray()) {
       auto record = value.toObject();
@@ -212,9 +210,6 @@ ModpackPlan inspect_modpack(const QString& path, const Cancellation& cancelled) 
           invalid_pack(QCoreApplication::translate("Bugg", "整合包缺少 SHA-256"));
       }
       validate_content_record(record, names);
-      total += record["fileSize"].toVariant().toLongLong();
-      if (total > 8LL * 1024 * 1024 * 1024)
-        invalid_pack(QCoreApplication::translate("Bugg", "整合包文件总量超过限制"));
       if (record["embedded"].toBool()) {
         const auto entry = "files/" + record["path"].toString();
         if (!entries.contains(entry))
@@ -226,8 +221,8 @@ ModpackPlan inspect_modpack(const QString& path, const Cancellation& cancelled) 
     if (own && QSet<QString>(entries.begin(), entries.end()) != expected)
       invalid_pack(QCoreApplication::translate("Bugg", "整合包含有清单之外的文件"));
   }
-  if (!identifier(plan.specification.value("game").toString()) || plan.files.size() > 10000)
-    invalid_pack(QCoreApplication::translate("Bugg", "整合包版本或文件数量无效"));
+  if (!identifier(plan.specification.value("game").toString()))
+    invalid_pack(QCoreApplication::translate("Bugg", "整合包游戏版本无效"));
   for (const auto& prefix : plan.overrides) safe_path(QDir::tempPath(), prefix);
   return plan;
 }

@@ -76,7 +76,6 @@ std::map<std::string, std::string> manifest_attributes(const std::string& text) 
 }
 }  // namespace
 std::string metadata_json(std::string_view raw) {
-  if (raw.size() > 8 * 1024 * 1024) throw std::invalid_argument("metadata_budget");
   const auto input = strict_json(std::string(raw));
   Json mods = Json::array(), issues = Json::array(), nested = Json::array(),
        bundled = Json::array();
@@ -88,8 +87,7 @@ std::string metadata_json(std::string_view raw) {
       found_version == attributes.end() ? std::optional<std::string>{} : found_version->second;
   for (auto entry = members.begin(); entry != members.end(); ++entry) {
     const auto path = entry.key();
-    if (!entry->is_string() || entry->get_ref<const std::string&>().size() > 1024 * 1024)
-      throw std::invalid_argument("metadata_member_budget");
+    if (!entry->is_string()) throw std::invalid_argument("invalid_metadata_member");
     if (path == "fabric.mod.json") {
       const auto document = strict_json(fabric_json(entry->get_ref<const std::string&>()));
       const auto identifier = id(document.at("id"));

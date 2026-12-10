@@ -62,7 +62,7 @@ class Archive {
 };
 QString archive_name(Archive& archive, mz_uint index) {
   const auto size = mz_zip_reader_get_filename(&archive.zip, index, nullptr, 0);
-  if (!size || size > 32768) fail(QCoreApplication::translate("Bugg", "压缩文件路径无效"));
+  if (!size) fail(QCoreApplication::translate("Bugg", "压缩文件路径无效"));
   QByteArray name(size, Qt::Uninitialized);
   if (mz_zip_reader_get_filename(&archive.zip, index, name.data(), size) != size)
     fail(QCoreApplication::translate("Bugg", "压缩目录损坏"));
@@ -92,7 +92,7 @@ QString safe_path(const QString& root, const QString& relative) {
 }
 QJsonObject read_json(const QString& path) {
   QFile file(path);
-  if (!file.open(QIODevice::ReadOnly) || file.size() > 32 * 1024 * 1024)
+  if (!file.open(QIODevice::ReadOnly))
     fail(QCoreApplication::translate("Bugg", "无法读取版本/配置文件：") +
          QFileInfo(path).fileName());
   QJsonParseError error;
@@ -124,18 +124,19 @@ bool valid_file(const QString& path, const QByteArray& sha1, qint64 size,
   }
   return hash.result().toHex() == sha1.toLower();
 }
-QByteArray archive_read(const QString& path, const QString& entry, qint64 limit,
-                        const Cancellation& cancelled) {
+QByteArray archive_read(const QString& path, const QString& entry, const Cancellation& cancelled) {
   check_cancelled(cancelled);
   Archive archive(path);
   const int index = mz_zip_reader_locate_file(&archive.zip, entry.toUtf8().constData(), nullptr, 0);
   mz_zip_archive_file_stat info;
-  if (index < 0 || !mz_zip_reader_file_stat(&archive.zip, index, &info) || limit < 0 ||
-      info.m_uncomp_size > quint64(limit))
-    fail(QCoreApplication::translate("Bugg", "安装器缺少有效的 ") + entry);
-  QByteArray bytes(info.m_uncomp_size, Qt::Uninitialized);
+  if (index < 0 || !mz_zip_reader_file_stat(&archive.zip, index, &info))
+    fail(QCoreApplication::translate("Bugg", "%1 缺少有效的 %2")
+             .arg(QFileInfo(path).fileName(), entry));
+  if (info.m_uncomp_size > quint64(QByteArray::maxSize()))
+    fail(QCoreApplication::translate("Bugg", "无法在内存中读取压缩成员：") + entry);
+  QByteArray bytes(static_cast<qsizetype>(info.m_uncomp_size), Qt::Uninitialized);
   if (!mz_zip_reader_extract_to_mem(&archive.zip, index, bytes.data(), bytes.size(), 0))
-    fail(QCoreApplication::translate("Bugg", "读取压缩内容失败"));
+    fail(QCoreApplication::translate("Bugg", "读取压缩内容失败：") + entry);
   check_cancelled(cancelled);
   return bytes;
 }
@@ -143,9 +144,7 @@ void archive_extract(const QString& path, const QString& destination, const QStr
                      const QStringList& excludes, const Cancellation& cancelled,
                      bool preserve_executable) {
   Archive archive(path);
-  quint64 total = 0;
   const auto count = mz_zip_reader_get_num_files(&archive.zip);
-  if (count > 100000) fail(QCoreApplication::translate("Bugg", "压缩文件条目过多"));
   for (mz_uint index = 0; index < count; ++index) {
     check_cancelled(cancelled);
     mz_zip_archive_file_stat info;
@@ -160,9 +159,6 @@ void archive_extract(const QString& path, const QString& destination, const QStr
     if (skip) continue;
     if (((info.m_external_attr >> 16) & 0170000) == 0120000)
       fail(QCoreApplication::translate("Bugg", "压缩内容不允许符号链接"));
-    total += info.m_uncomp_size;
-    if (info.m_uncomp_size > 1024ULL * 1024 * 1024 || total > 8ULL * 1024 * 1024 * 1024)
-      fail(QCoreApplication::translate("Bugg", "解压内容超过大小限制"));
     const auto target = safe_path(destination, relative);
     QDir().mkpath(QFileInfo(target).absolutePath());
     QSaveFile output(target);
@@ -251,9 +247,7 @@ QStringList archive_entries(const QString& path, const Cancellation& cancelled,
   Archive archive(path);
   QStringList result;
   QSet<QString> seen;
-  quint64 total = 0;
   const auto count = mz_zip_reader_get_num_files(&archive.zip);
-  if (count > 50000) fail(QCoreApplication::translate("Bugg", "压缩文件条目过多"));
   for (mz_uint index = 0; index < count; ++index) {
     check_cancelled(cancelled);
     mz_zip_archive_file_stat info;
@@ -272,9 +266,6 @@ QStringList archive_entries(const QString& path, const Cancellation& cancelled,
     if (info.m_is_encrypted) fail(QCoreApplication::translate("Bugg", "归档包含加密文件：") + name);
     if (((info.m_external_attr >> 16) & 0170000) == 0120000)
       fail(QCoreApplication::translate("Bugg", "归档包含符号链接：") + name);
-    total += info.m_uncomp_size;
-    if (info.m_uncomp_size > 1024ULL * 1024 * 1024 || total > 8ULL * 1024 * 1024 * 1024)
-      fail(QCoreApplication::translate("Bugg", "解压内容超过大小限制"));
     if (!info.m_is_directory) result.append(name);
   }
   return result;
@@ -282,7 +273,6 @@ QStringList archive_entries(const QString& path, const Cancellation& cancelled,
 int archive_java_version(const QString& path, const Cancellation& cancelled) {
   Archive archive(path);
   const auto count = mz_zip_reader_get_num_files(&archive.zip);
-  if (count > 200000) fail(QCoreApplication::translate("Bugg", "JAR 条目过多：") + path);
   int required = 0;
   for (mz_uint index = 0; index < count; ++index) {
     check_cancelled(cancelled);

@@ -18,14 +18,14 @@ void write_json(const QString& path, const QJsonObject& object);
 void check_cancelled(const Cancellation& cancelled);
 bool valid_file(const QString& path, const QByteArray& sha1, qint64 size,
                 const Cancellation& cancelled);
-/// ZIP/JAR 只读取/解压；限定单文件/总大小、拒绝穿越与符号链接。均在工作线程调用。
-QByteArray archive_read(const QString& path, const QString& entry, qint64 limit = 32 * 1024 * 1024,
+/// 工作线程完整读取 ZIP/JAR 成员，成员缺失或解压校验失败时抛错。
+QByteArray archive_read(const QString& path, const QString& entry,
                         const Cancellation& cancelled = {});
 /// preserve_executable 仅原生更新开启，保留 UNIX 可执行位，不恢复特权位。
 void archive_extract(const QString& path, const QString& destination, const QString& prefix,
                      const QStringList& excludes, const Cancellation& cancelled,
                      bool preserve_executable = false);
-/// 工作线程枚举归档；拒绝加密、链接、穿越与超限，再返回文件名。
+/// 工作线程枚举归档；拒绝加密、链接与路径穿越，再返回文件名。
 /// 便携解包预检拒绝重复路径（忽略大小写）；只读 JAR 模式保留成员名和重复项。
 QStringList archive_entries(const QString& path, const Cancellation& cancelled);
 QStringList archive_entries(const QString& path, const Cancellation& cancelled,

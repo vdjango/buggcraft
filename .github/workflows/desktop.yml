@@ -115,6 +115,8 @@ jobs:
             resource_download_retries_skipped_origin_if_fallback_lacks_file \
             storage_choices_apply_immediately_and_survive_portable_relocation \
             complete_client_zip_import_uses_existing_transaction \
+            large_mod_jar_can_be_inspected \
+            large_signed_manifest_keeps_main_attributes \
             pack_mod_metadata_accepts_ownerless_forge_dependencies_and_fabric_descriptions
       - name: Stage native bridge and package
         shell: bash

@@ -2155,6 +2155,46 @@ class RuntimeTest : public QObject {
     QCOMPARE(archive_entries(path, cancelled, false).size(), 2);
     QVERIFY_EXCEPTION_THROWN(archive_entries(path, cancelled), std::runtime_error);
   }
+  void large_mod_jar_can_be_inspected() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("large-mod.jar");
+    const auto cancelled = std::make_shared<std::atomic_bool>(false);
+    QMap<QString, QByteArray> entries{
+        {"fabric.mod.json", R"({"id":"large_mod","version":"1"})"},
+        {"sample/Example.class", QByteArray::fromHex("cafebabe00000041")}};
+    for (int i = 0; i < 200000; ++i)
+      entries.insert("assets/large_mod/" + QString::number(i) + ".json", {});
+    archive_write(path, {}, entries, cancelled, {});
+    const auto facts = DependencyFacts::describe(path, cancelled);
+    QCOMPARE(facts["mods"].toArray().size(), 1);
+    QCOMPARE(facts["mods"].toArray().first().toObject()["mod_id"].toString(), "large_mod");
+    QCOMPARE(archive_entries(path, cancelled).size(), entries.size());
+    QCOMPARE(archive_java_version(path, cancelled), 21);
+    archive_extract(path, root.path(), "sample/", {}, cancelled);
+    QVERIFY(QFileInfo::exists(root.filePath("Example.class")));
+  }
+  void large_signed_manifest_keeps_main_attributes() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto path = root.filePath("signed-mod.jar");
+    const auto cancelled = std::make_shared<std::atomic_bool>(false);
+    const QByteArray main_section =
+        "Manifest-Version: 1.0\r\nImplementation-Version: 1.2.3\r\n\r\n";
+    QByteArray manifest = main_section;
+    while (manifest.size() <= 8 * 1024 * 1024)
+      manifest.append("Name: assets/example.json\r\nSHA-256-Digest: fixture\r\n\r\n");
+    archive_write(path, {},
+                  {{"META-INF/MANIFEST.MF", manifest},
+                   {"META-INF/neoforge.mods.toml",
+                    "[[mods]]\nmodId='signed_mod'\nversion='${file.jarVersion}'\n"}},
+                  cancelled, {});
+    const auto facts = DependencyFacts::describe(path, cancelled);
+    const auto mods = facts["mods"].toArray();
+    QCOMPARE(mods.size(), 1);
+    QCOMPARE(mods.first().toObject()["version_resolved"].toString(), "1.2.3");
+    QCOMPARE(archive_read(path, "META-INF/MANIFEST.MF", cancelled), manifest);
+  }
   void workspace_archive_and_pack_profiles_are_readable() {
     if (!qEnvironmentVariableIsSet("BUGG_TEST_WORKSPACE_ARCHIVES"))
       QSKIP("Explicit user archive inspection");

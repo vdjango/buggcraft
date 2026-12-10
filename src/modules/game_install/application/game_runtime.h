@@ -125,6 +125,8 @@ class GameRuntime : public GameRuntimePort {
   /// file worker; a newer selection supersedes late results. No download.
   Q_INVOKABLE void inspect_content_install(const QString& id, const QVariantMap& plan);
   Q_INVOKABLE void refresh_environment();
+  /// Refreshes only physical memory on the GUI thread, without scanning Java.
+  Q_INVOKABLE void refresh_memory();
   /// GUI 发起便携目录迁移；复制与定位提交在 worker，完成通知 app 重定向其余服务。
   Q_INVOKABLE void select_cache_root(const QString& url);
   void launch(const QString& instance_id, const QString& profile_id,
