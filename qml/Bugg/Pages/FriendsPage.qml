@@ -103,7 +103,7 @@ PageLayout {
         onSettingsRequested: root.openRequested("multiplayerSettings")
         onLogoutRequested: {
             if (root.service)
-                root.service.logout();
+                root.service.logout(false);
         }
     }
     RowLayout {

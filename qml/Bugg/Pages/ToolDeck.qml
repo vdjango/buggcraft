@@ -80,12 +80,14 @@ Item {
     function routeTitle(value) {
         return routes[value] ? routes[value].title : "";
     }
-    function openPage(value) {
+    function openPage(value, fromContent) {
         if (!routes[value])
             return false;
         if (value === "install") {
             root.draftEdited("content.setup", {});
             root.draftEdited("content.setupTarget", {});
+            if (!fromContent)
+                root.contentSetupRequested("", "vanilla");
         }
         history = history.concat([route]);
         route = value;
@@ -796,7 +798,7 @@ Item {
                     root.contentSetupRequested(game, loader);
                     return;
                 }
-                root.openPage("install");
+                root.openPage("install", true);
                 root.draftEdited("content.setup", root.contentStatus.plan || {});
                 if (root.contentStatus.kind === "shader" || (root.contentStatus.plan || {}).kind === "shader")
                     root.draftEdited("content.setupTarget", root.contentStatus.target || {});

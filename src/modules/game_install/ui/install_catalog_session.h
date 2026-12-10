@@ -33,8 +33,8 @@ class BUGG_PRESENTATION_EXPORT InstallCatalogSession : public QObject {
   /// 仅接受当前结果 ID/支持的加载器种类；无效输入不改变状态。
   /// 切换复用组合结果和在途请求；迟到结果只更新它所属组合。
   Q_INVOKABLE void select_game(const QString& id);
-  /// Content installation guide; remembers a requested game until async metadata
-  /// arrives and validates it against that catalogue. GUI, no installation I/O.
+  /// Selects the requested game and loader as catalogues arrive. An empty game
+  /// leaves the content guide and restores the normal catalogue choice. GUI only.
   Q_INVOKABLE void prepare_selection(const QString& game, const QString& loader);
   Q_INVOKABLE void select_loader(const QString& kind);
   Q_INVOKABLE void select_loader_version(const QString& id);

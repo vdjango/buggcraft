@@ -45,7 +45,12 @@ QJsonObject token_claims(const QJsonObject& profile) {
 }
 QString response_error(const QJsonObject& result, const QString& error) {
   const auto detail = result["error"].toString();
-  return detail.isEmpty() ? error : detail;
+  if (!detail.isEmpty()) return detail;
+  const auto failure = result["error"].toObject();
+  const auto code = failure["code"].toString();
+  const auto message = failure["message"].toString();
+  if (!code.isEmpty()) return message.isEmpty() ? code : code + ": " + message;
+  return message.isEmpty() ? error : message;
 }
 double measured_latency_ms(const QJsonValue& value) {
   const double number = value.toDouble(-1);
@@ -199,8 +204,7 @@ void MultiplayerService::report(const QString& error) {
   if (closing_) return;
   record_diagnostic("multiplayer.error", {{"error", error.left(4000)}});
   if (!renewing_ && !node_.isEmpty() &&
-      (error.contains("account-device-inactive") || error.contains("token-expired") ||
-       error.contains("account-token-expired") || error.contains("grant-revoked"))) {
+      (error.contains("account-device-inactive") || error.contains("grant-revoked"))) {
     expire_authorization(error);
     return;
   }
@@ -234,8 +238,9 @@ QVariantMap MultiplayerService::status() const {
   auto result = status_;
   result["feedbackAvailable"] = origin_ == default_origin() && !node_.isEmpty() &&
                                 status_.value("state") == "ready" && profile_.contains("control");
-  result["authorized"] = !profile_.isEmpty() && token_claims(profile_)["e"].toDouble() >
-                                                    QDateTime::currentSecsSinceEpoch();
+  const auto claims = token_claims(profile_);
+  const auto grant_expiry = claims["g"].toObject()["e"].toInteger(claims["e"].toInteger());
+  result["authorized"] = grant_expiry > QDateTime::currentSecsSinceEpoch();
   return result;
 }
 void MultiplayerService::login(const QString& origin) {
@@ -245,7 +250,9 @@ void MultiplayerService::login(const QString& origin) {
     if (verification.isValid() && !verification.isEmpty()) QDesktopServices::openUrl(verification);
     return;
   }
-  if (closing_ || request_ || status_.value("state") == "connecting" || !node_.isEmpty()) return;
+  if (closing_ || restoring_ || renewing_ || request_ || status_.value("state") == "connecting" ||
+      !node_.isEmpty())
+    return;
   QUrl url(origin.trimmed().isEmpty() ? default_origin() : origin.trimmed());
   if (url.scheme() != "https" || url.host().isEmpty() || !url.userInfo().isEmpty() ||
       url.hasQuery() || url.hasFragment() || (!url.path().isEmpty() && url.path() != "/")) {
@@ -253,12 +260,16 @@ void MultiplayerService::login(const QString& origin) {
     return;
   }
   const auto selected_origin = url.adjusted(QUrl::RemovePath).toString();
-  if (selected_origin == origin_ && !profile_.isEmpty() &&
-      token_claims(profile_)["e"].toDouble() > QDateTime::currentSecsSinceEpoch()) {
+  if (selected_origin == origin_ && !profile_.isEmpty()) {
     status_.remove("error");
-    connect_profile();
+    if (token_claims(profile_)["e"].toInteger() > QDateTime::currentSecsSinceEpoch())
+      connect_profile();
+    else
+      renew_profile();
     return;
   }
+  // A profile from another origin must not be retried with the new request's key.
+  profile_ = {};
   origin_ = selected_origin;
   try {
     key_ = create_device_key();
@@ -360,41 +371,50 @@ void MultiplayerService::connect_profile() {
   else
     connection["code"] =
         "buggnode1-" + encode(QJsonDocument(profile_).toJson(QJsonDocument::Compact));
-  bridge_.call("node.add", connection,
-               [this, generation, connected](const QJsonObject& result, const QString& error) {
-                 if (closing_ || generation != generation_) return;
-                 const auto detail = response_error(result, error);
-                 const auto previous = node_;
-                 if (!result["node"].toString().isEmpty() || !connected)
-                   node_ = result["node"].toString();
-                 if (!previous.isEmpty() && previous != node_) {
-                   // A renewed handle can overtake unsent telemetry for the old handle.
-                   status_["loading"] = false;
-                   status_["nodesBusy"] = false;
-                   status_["networkBusy"] = false;
-                   status_.remove("networkProfile");
-                   status_.remove("routes");
-                   status_.remove("nodesError");
-                   if (session_.isEmpty())
-                     bridge_.call("node.remove", {{"node", previous}},
-                                  [](const auto&, const auto&) {});
-                   else
-                     retired_nodes_.append(previous);
-                 }
-                 status_["state"] = node_.isEmpty() ? "signedOut" : "ready";
-                 status_["nodeName"] = result["name"].toString();
-                 status_["error"] = detail.contains("No managed node is ready") ||
-                                            detail.contains("No reachable managed node")
-                                        ? tr("账号已授权，暂时没有可用的联机节点，请重试连接。")
-                                        : detail;
-                 emit changed();
-                 if (!node_.isEmpty()) {
-                   refresh();
-                   inspect_network();
-                   heartbeat_.start();
-                   heartbeat();
-                 }
-               });
+  bridge_.call(
+      "node.add", connection,
+      [this, generation, connected](const QJsonObject& result, const QString& error) {
+        if (closing_) return;
+        if (generation != generation_) {
+          const auto unused_node = result["node"].toString();
+          if (!unused_node.isEmpty())
+            bridge_.call("node.remove", {{"node", unused_node}}, [](const auto&, const auto&) {});
+          return;
+        }
+        const auto detail = response_error(result, error);
+        const auto previous = node_;
+        if (!result["node"].toString().isEmpty() || !connected) node_ = result["node"].toString();
+        if (!previous.isEmpty() && previous != node_) {
+          // A renewed handle can overtake unsent telemetry for the old handle.
+          status_["loading"] = false;
+          status_["nodesBusy"] = false;
+          status_["networkBusy"] = false;
+          status_.remove("networkProfile");
+          status_.remove("routes");
+          status_.remove("nodesError");
+          if (session_.isEmpty())
+            bridge_.call("node.remove", {{"node", previous}}, [](const auto&, const auto&) {});
+          else
+            retired_nodes_.append(previous);
+        }
+        status_["state"] = node_.isEmpty() ? "signedOut" : "ready";
+        status_["nodeName"] = result["name"].toString();
+        if (detail.contains("No managed node is ready") ||
+            detail.contains("No reachable managed node"))
+          status_["error"] = tr("账号已授权，暂时没有可用的联机节点，请重试连接。");
+        else if (detail.contains("curl=28")) {
+          record_diagnostic("multiplayer.error", {{"error", detail.left(4000)}});
+          status_["error"] = tr("连接联机服务超时，请检查网络后重试。");
+        } else
+          status_["error"] = detail;
+        emit changed();
+        if (!node_.isEmpty()) {
+          refresh();
+          inspect_network();
+          heartbeat_.start();
+          heartbeat();
+        }
+      });
 }
 void MultiplayerService::restore() {
   if (restoring_ || closing_ || request_ || !node_.isEmpty() ||
@@ -471,13 +491,17 @@ void MultiplayerService::renew_profile() {
   const auto failed = [this, claims](const QString& error) {
     renewing_ = false;
     renewal_retry_ = QDateTime::currentDateTimeUtc().addSecs(60);
-    if (claims["e"].toInteger() <= QDateTime::currentSecsSinceEpoch() ||
-        error.contains("revoked") || error.contains("inactive") || error.contains("not-found")) {
+    const auto grant_expiry = claims["g"].toObject()["e"].toInteger();
+    if ((grant_expiry > 0 && grant_expiry <= QDateTime::currentSecsSinceEpoch()) ||
+        error.contains("revoked") || error.contains("inactive") || error.contains("not-found") ||
+        error.startsWith("unauthorized")) {
       expire_authorization(QCoreApplication::translate("Bugg", "节点授权已失效，请重新登录"));
-    } else if (node_.isEmpty())
+    } else if (node_.isEmpty() && claims["e"].toInteger() > QDateTime::currentSecsSinceEpoch())
       connect_profile();
-    else
+    else {
+      if (node_.isEmpty()) status_["state"] = "signedOut";
       report(error);
+    }
   };
   post("/api/launcher/challenge", {{"id", device_id_}},
        [this, claims, failed](const QJsonObject& challenge, const QString& detail) {
@@ -794,7 +818,7 @@ void MultiplayerService::relocate_storage(const QString& cache) {
   bridge_.relocate_diagnostics(cache + "/logs/bridge");
   persist();
 }
-void MultiplayerService::logout() {
+void MultiplayerService::logout(bool forget_credentials) {
   ++generation_;
   renewing_ = false;
   polling_.stop();
@@ -805,13 +829,15 @@ void MultiplayerService::logout() {
   if (!node_.isEmpty())
     bridge_.call("node.remove", {{"node", node_}}, [](const auto&, const auto&) {});
   node_.clear();
-  profile_ = {};
   cancel_lookup();
   ignored_invites_.clear();
-  key_.fill('\0');
-  key_.clear();
+  if (forget_credentials || profile_.isEmpty()) {
+    key_.fill('\0');
+    key_.clear();
+  }
+  if (forget_credentials) profile_ = {};
   status_ = {{"state", "signedOut"}, {"rooms", QVariantList{}}, {"friends", QVariantList{}}};
-  persist();
+  if (forget_credentials) persist();
   emit changed();
 }
 void MultiplayerService::refresh_nodes() { node_routes("node.routes", {{"refresh", true}}); }

@@ -310,7 +310,7 @@ ColumnLayout {
         Layout.fillWidth: true
         text: root.status.missingLoader ? (root.status.kind === "shader" ? qsTr("为当前游戏补装光影支持") : qsTr("创建兼容游戏并安装")) : qsTr("先安装兼容游戏")
         compact: true
-        enabled: root.ready && !!root.status.suggestedLoader
+        enabled: root.ready && !!root.status.suggestedGame && !!root.status.suggestedLoader
         visible: !root.pack && ["missingLoader", "noTarget"].includes(root.status.compatibility) && !root.inlineSetup
         onClicked: {
             root.setupRequested(root.status.suggestedGame || "", root.status.suggestedLoader || "");

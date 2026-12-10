@@ -12,7 +12,7 @@
 
 namespace bugg {
 namespace {
-constexpr auto kNativeParser = "native-1.4.1";
+constexpr auto kNativeParser = "native-1.4.2";
 QMap<QString, QByteArray> read_members(const QString& path, const Cancellation& cancelled,
                                        QStringList* listed = nullptr) {
   const auto entries = archive_entries(path, cancelled, false);
@@ -92,7 +92,17 @@ QJsonObject DependencyFacts::parse(const QString& path, const QString& digest, q
     const auto input =
         QJsonDocument(QJsonObject{{"container_path", container.name}, {"members", members}})
             .toJson(QJsonDocument::Compact);
-    const auto result = parsed_json(dependency::metadata_json(input.toStdString()));
+    QJsonObject result;
+    try {
+      result = parsed_json(dependency::metadata_json(input.toStdString()));
+    } catch (const std::exception& error) {
+      // An unreadable declaration is incomplete evidence, not a failed download.
+      issues.append(QJsonObject{{"code", "unreadable_metadata"},
+                                {"path", container.name},
+                                {"detail", QString::fromUtf8(error.what())}});
+      partial = true;
+      continue;
+    }
     for (const auto& mod : result["mods"].toArray()) mods.append(mod);
     for (const auto& item : result["nested_artifacts"].toArray()) bundled.append(item);
     for (const auto& issue : result["issues"].toArray()) {

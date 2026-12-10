@@ -355,18 +355,31 @@ void GameRuntime::select_cache_root(const QString& url) {
         const auto relative = QDir(portable).relativeFilePath(destination);
         const auto portable_path = QDir(portable).canonicalPath();
         const auto destination_path = QFileInfo(destination).canonicalFilePath();
+        auto cache_location = relative;
 #ifdef Q_OS_WIN
         constexpr auto path_comparison = Qt::CaseInsensitive;
 #else
         constexpr auto path_comparison = Qt::CaseSensitive;
 #endif
-        if (relative.isEmpty() || relative == "." || relative.split('/').contains("..") ||
-            portable_path.isEmpty() || destination_path.isEmpty() ||
-            !destination_path.startsWith(portable_path + '/', path_comparison))
+        const bool in_portable = !relative.isEmpty() && relative != "." &&
+                                 !relative.split('/').contains("..") &&
+                                 destination_path.startsWith(portable_path + '/', path_comparison);
+#ifdef Q_OS_MACOS
+        // Explicitly selected external cache folders use the existing absolute locator format.
+        if (!in_portable && destination_path != portable_path) cache_location = destination_path;
+        if (cache_location.isEmpty() || cache_location == ".")
+#else
+        if (!in_portable || portable_path.isEmpty() || destination_path.isEmpty())
+#endif
           throw std::runtime_error(
               QCoreApplication::translate("Bugg", "资源路径越界").toUtf8().constData());
-        // 既不指向目录外，也不经符号链接绕到外部；定位文件始终保持可搬迁的相对路径。
-        safe_path(portable, relative);
+        if (in_portable) safe_path(portable, relative);
+#ifdef Q_OS_MACOS
+        const auto source_path = QFileInfo(source).canonicalFilePath();
+        if (source_path == destination_path || destination_path.startsWith(source_path + '/'))
+          throw std::runtime_error(
+              QCoreApplication::translate("StoragePage", "选择空目录存放配置与缓存").toStdString());
+#endif
         if (!QDir(destination).exists() || !QDir(destination).isEmpty() ||
             destination.startsWith(source + '/', path_comparison))
           throw std::runtime_error(
@@ -381,8 +394,7 @@ void GameRuntime::select_cache_root(const QString& url) {
           copy_file(path, safe_path(destination, QDir(source).relativeFilePath(path)), cancelled);
         }
         check_cancelled(cancelled);
-        write_json(portable + "/bugg-portable.json",
-                   {{"cache", QDir(portable).relativeFilePath(destination)}});
+        write_json(portable + "/bugg-portable.json", {{"cache", cache_location}});
         return QVariantMap{};
       },
       [this, destination](const QVariantMap& result) {

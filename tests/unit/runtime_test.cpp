@@ -1718,15 +1718,24 @@ class RuntimeTest : public QObject {
     QCOMPARE(restored.preferences().value("updateChannel").toString(), QString("stable"));
     restored.shutdown();
   }
-  void selected_cache_stays_inside_portable_tree_after_move() {
+  void storage_choices_apply_immediately_and_survive_portable_relocation_data() {
+    QTest::addColumn<QString>("cache_directory");
+    QTest::newRow("default-portable") << QString();
+    QTest::newRow("relative-portable") << QString("cache-alt");
+#ifdef Q_OS_MACOS
+    QTest::newRow("mac-external-cache") << QString("../external-cache");
+#endif
+  }
+  void storage_choices_apply_immediately_and_survive_portable_relocation() {
+    QFETCH(QString, cache_directory);
     QTemporaryDir root;
     QVERIFY(root.isValid());
     const auto portable = root.path() + "/app";
-    const auto chosen = portable + "/cache-alt";
-    const auto outside = root.path() + "/outside";
-    QVERIFY(QDir().mkpath(chosen));
-    QVERIFY(QDir().mkpath(outside));
-    write_json(portable + "/.buggcraft/marker.json", {{"value", 42}});
+    const auto relative_cache = cache_directory.isEmpty() ? QString(".buggcraft") : cache_directory;
+    const auto selected_cache = QDir::cleanPath(portable + '/' + relative_cache);
+    const bool external = relative_cache.startsWith("../");
+    QVERIFY(QDir().mkpath(portable + "/game"));
+    if (!cache_directory.isEmpty()) QVERIFY(QDir().mkpath(selected_cache));
     {
       HttpClient http;
       MicrosoftAccount account(&http, portable + "/.buggcraft/credentials.bin");
@@ -1734,22 +1743,56 @@ class RuntimeTest : public QObject {
       QSignalSpy initialized(&runtime, &GameRuntime::initialized);
       runtime.initialize();
       QTRY_COMPARE_WITH_TIMEOUT(initialized.count(), 1, 15000);
+      QVERIFY(QFileInfo(portable).isDir());
+      write_json(portable + "/game/versions/bundled/bundled.json",
+                 {{"id", "bundled"}, {"mainClass", "Main"}});
+      runtime.select_game_root(QUrl::fromLocalFile(portable + "/game").toString());
+      QCOMPARE(runtime.game_root(), portable + "/game");
+      QTRY_COMPARE_WITH_TIMEOUT(runtime.instances().size(), 1, 5000);
+      QVERIFY(runtime.set_game_setting("", "memoryMB", 3072));
+      QVERIFY(runtime.set_preference("agreementRevision", "2026-11-16"));
+      QTRY_VERIFY_WITH_TIMEOUT(!runtime.busy(), 5000);
+      write_json(portable + "/.buggcraft/marker.json", {{"value", 42}});
       QSignalSpy notices(&runtime, &GameRuntime::notice);
-      runtime.select_cache_root(QUrl::fromLocalFile(outside).toString());
-      QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
-      QCOMPARE(runtime.cache_root(), portable + "/.buggcraft");
-      QVERIFY(!QFileInfo::exists(portable + "/bugg-portable.json"));
-      runtime.select_cache_root(QUrl::fromLocalFile(chosen).toString());
-      QTRY_COMPARE_WITH_TIMEOUT(runtime.cache_root(), chosen, 5000);
-      QCOMPARE(read_json(portable + "/bugg-portable.json")["cache"].toString(), "cache-alt");
+      if (!cache_directory.isEmpty())
+        runtime.select_cache_root(QUrl::fromLocalFile(selected_cache).toString());
+      QTRY_COMPARE_WITH_TIMEOUT(runtime.cache_root(), selected_cache, 5000);
+      QVERIFY(notices.isEmpty());
+      if (!cache_directory.isEmpty())
+        QCOMPARE(read_json(portable + "/bugg-portable.json")["cache"].toString(),
+                 external ? QFileInfo(selected_cache).canonicalFilePath() : relative_cache);
+      QCOMPARE(read_json(selected_cache + "/marker.json")["value"].toInt(), 42);
+      QVERIFY(runtime.set_preference("backgroundOnPages", true));
+      QCOMPARE(runtime.preferences().value("backgroundOnPages").toBool(), true);
+      QTRY_COMPARE_WITH_TIMEOUT(read_json(selected_cache + "/instance-settings.json")["preferences"]
+                                    .toObject()["backgroundOnPages"]
+                                    .toBool(),
+                                true, 5000);
       QSignalSpy drained(&runtime, &GameRuntime::drained);
       runtime.shutdown();
       QTRY_COMPARE_WITH_TIMEOUT(drained.count(), 1, 5000);
     }
     const auto moved = root.path() + "/moved";
     QVERIFY(QDir().rename(portable, moved));
-    QCOMPARE(portable_cache_root(moved), moved + "/cache-alt");
-    QCOMPARE(read_json(moved + "/cache-alt/marker.json")["value"].toInt(), 42);
+    const auto expected_cache =
+        external ? QFileInfo(selected_cache).canonicalFilePath() : moved + '/' + relative_cache;
+    QCOMPARE(portable_cache_root(moved), expected_cache);
+    QCOMPARE(read_json(expected_cache + "/marker.json")["value"].toInt(), 42);
+    HttpClient http;
+    MicrosoftAccount account(&http, expected_cache + "/credentials.bin");
+    GameRuntime reopened(moved, moved + "/.minecraft", &account);
+    QSignalSpy initialized(&reopened, &GameRuntime::initialized);
+    reopened.initialize();
+    QTRY_COMPARE_WITH_TIMEOUT(initialized.count(), 1, 15000);
+    QCOMPARE(reopened.game_root(), moved + "/game");
+    QTRY_COMPARE_WITH_TIMEOUT(reopened.instances().size(), 1, 5000);
+    QCOMPARE(reopened.instances().first().toMap().value("id").toString(), "bundled");
+    QCOMPARE(reopened.instance_settings("bundled").value("memoryMB").toInt(), 3072);
+    QVERIFY(reopened.preferences().value("backgroundOnPages").toBool());
+    QCOMPARE(reopened.preferences().value("agreementRevision").toString(), "2026-11-16");
+    QSignalSpy drained(&reopened, &GameRuntime::drained);
+    reopened.shutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(drained.count(), 1, 5000);
   }
   void final_arguments_preserve_values_and_repeatable_options() {
     const auto game = normalize_arguments(
@@ -2695,6 +2738,52 @@ class RuntimeTest : public QObject {
     QTRY_VERIFY_WITH_TIMEOUT(watcher.isFinished(), 1200000);
     QVERIFY2(watcher.result().isEmpty(), qPrintable(watcher.result()));
   }
+  void pack_mod_metadata_accepts_ownerless_forge_dependencies_and_fabric_descriptions() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto cancelled = std::make_shared<std::atomic_bool>(false);
+    const auto forge = root.filePath("forge.jar");
+    const auto fabric = root.filePath("fabric.jar");
+    const auto toml = root.filePath("mods.toml");
+    const auto json = root.filePath("fabric.mod.json");
+    QFile metadata(toml);
+    QVERIFY(metadata.open(QIODevice::WriteOnly));
+    metadata.write(
+        "[[mods]]\nmodId='example'\nversion='1'\n"
+        "[[dependencies]]\nmodId='minecraft'\nmandatory=true\n");
+    metadata.close();
+    metadata.setFileName(json);
+    QVERIFY(metadata.open(QIODevice::WriteOnly));
+    metadata.write(
+        "{\"id\":\"example\",\"version\":\"1\",\"description\":\"first\nsecond\","
+        "\"depends\":{\"minecraft\":\"1.21.1\"}}");
+    metadata.close();
+    archive_write(forge, {{"META-INF/mods.toml", toml}}, {}, cancelled, [](int, int) {});
+    archive_write(fabric, {{"fabric.mod.json", json}}, {}, cancelled, [](int, int) {});
+    const auto forge_facts = DependencyFacts::describe(forge, cancelled);
+    QCOMPARE(forge_facts["mods"].toArray().first().toObject()["mod_id"].toString(), "example");
+    QCOMPARE(forge_facts["issues"].toArray().first().toObject()["code"].toString(),
+             "orphan_dependency_owner");
+    const auto fabric_facts = DependencyFacts::describe(fabric, cancelled);
+    const auto mod = fabric_facts["mods"].toArray().first().toObject();
+    QCOMPARE(mod["raw"].toObject()["description"].toString(), "first\nsecond");
+    QCOMPARE(mod["dependencies"].toArray().first().toObject()["version_raw"].toString(), "1.21.1");
+
+    const auto unreadable = root.filePath("unreadable.jar");
+    archive_write(unreadable, {}, {{"fabric.mod.json", "{broken"}}, cancelled, {});
+    ResourceClient resources({"官方"}, cancelled, {});
+    DependencyFacts facts(root.filePath("cache"), resources, {}, cancelled);
+    const auto collected = facts.collect({{"mods/forge.jar", forge},
+                                          {"mods/fabric.jar", fabric},
+                                          {"mods/unreadable.jar", unreadable}});
+    QCOMPARE(collected.size(), 3);
+    const auto unreadable_record = collected.last().toObject();
+    QCOMPARE(unreadable_record["path"].toString(), "mods/unreadable.jar");
+    const auto unreadable_facts = unreadable_record["facts"].toObject();
+    QCOMPARE(unreadable_facts["status"].toString(), "unsupported");
+    QCOMPARE(unreadable_facts["issues"].toArray().first().toObject()["code"].toString(),
+             "unreadable_metadata");
+  }
   void live_curseforge_cold_origin_concurrency() {
     const auto manifest = qEnvironmentVariable("BUGG_TEST_CF_RESOURCES");
     if (manifest.isEmpty()) QSKIP("Explicit bounded CurseForge origin measurement only");
@@ -3473,6 +3562,11 @@ class RuntimeTest : public QObject {
                                          {"server_public_key", "test-key"},
                                          {"token", QString::fromLatin1(token)}}}});
     QVERIFY(states.contains("connecting"));
+    // The login UI's Cancel stops connecting; it must retain the approved device.
+    nodes.logout(false);
+    QVERIFY(nodes.status().value("authorized").toBool());
+    nodes.login();
+    QCOMPARE(http.requests.size(), 3);
     QTRY_COMPARE_WITH_TIMEOUT(nodes.status().value("state").toString(), "signedOut", 3000);
     QVERIFY(!nodes.status().value("error").toString().isEmpty());
     QVERIFY(nodes.status().value("authorized").toBool());
@@ -3487,7 +3581,8 @@ class RuntimeTest : public QObject {
   }
   void node_restore_renews_or_returns_to_authorization_data() {
     QTest::addColumn<QString>("scenario");
-    for (const auto* value : {"renew", "revoked", "expired-network", "wrong-challenge", "cancel"})
+    for (const auto* value : {"renew", "revoked", "unauthorized", "expired-network",
+                              "expired-grant", "wrong-challenge", "cancel"})
       QTest::newRow(value) << QString(value);
   }
   void node_restore_renews_or_returns_to_authorization() {
@@ -3499,11 +3594,13 @@ class RuntimeTest : public QObject {
     const auto key = create_device_key();
     const auto public_key = device_public_key(key);
     const QJsonObject claims{
-        {"e", QDateTime::currentSecsSinceEpoch() + (scenario == "expired-network" ? -60 : 3600)},
+        {"e", QDateTime::currentSecsSinceEpoch() +
+                  (scenario == "expired-network" || scenario == "expired-grant" ? -60 : 3600)},
         { "g",
           QJsonObject {
             {"r", "device"},
             {"d", public_key},
+            {"e", QDateTime::currentSecsSinceEpoch() + (scenario == "expired-grant" ? -60 : 86400)},
             {"i", "identity"}
           } }};
     const auto token =
@@ -3528,14 +3625,54 @@ class RuntimeTest : public QObject {
     connect(&nodes, &MultiplayerService::changed, this,
             [&] { states.append(nodes.status().value("state").toString()); });
     nodes.restore();
+    nodes.login();  // An in-flight restore must not create another device registration.
     QTRY_COMPARE_WITH_TIMEOUT(http.requests.size(), 1, 5000);
     QCOMPARE(http.requests.last().url.path(), "/api/launcher/challenge");
     if (scenario == "cancel") {
       nodes.logout();
       http.answer({{"error", "account-device-inactive"}});
       QVERIFY(!nodes.status().value("authorizationExpired").toBool());
-    } else if (scenario == "revoked" || scenario == "expired-network") {
-      http.answer({{"error", scenario == "revoked" ? "account-device-inactive" : "timeout"}}, 503);
+    } else if (scenario == "expired-network") {
+      BrowserProbe browser;
+      http.answer({{"error", "timeout"}}, 503);
+      QVERIFY(!nodes.status().value("authorizationExpired").toBool());
+      QVERIFY(nodes.status().value("authorized").toBool());
+      QVERIFY(!nodes.status().value("error").toString().isEmpty());
+      nodes.login();
+      QCOMPARE(http.requests.size(), 2);
+      QCOMPARE(http.requests.last().url.path(), "/api/launcher/challenge");
+      QCOMPARE(QJsonDocument::fromJson(http.requests.last().body).object()["id"].toString(),
+               QString("device"));
+      QCOMPARE(browser.urls.size(), 0);
+      http.answer({{"error", "timeout"}}, 503);
+      nodes.shutdown();
+      QTRY_VERIFY_WITH_TIMEOUT(!nodes.busy(), 5000);
+      const auto saved =
+          QJsonDocument::fromJson(load_credentials(root.path() + "/node-credentials.bin")).object();
+      QCOMPARE(saved["device"].toString(), QString("device"));
+      QCOMPARE(QByteArray::fromBase64(saved["key"].toString().toLatin1()), key);
+      AuthHttp restored_http;
+      MultiplayerService restored(&restored_http, root.path(), root.path() + "/missing-bridge");
+      restored.restore();
+      QTRY_COMPARE_WITH_TIMEOUT(restored_http.requests.size(), 1, 5000);
+      QCOMPARE(restored_http.requests.last().url.path(), "/api/launcher/challenge");
+      QCOMPARE(
+          QJsonDocument::fromJson(restored_http.requests.last().body).object()["id"].toString(),
+          QString("device"));
+      restored.shutdown();
+      QTRY_VERIFY_WITH_TIMEOUT(!restored.busy(), 5000);
+    } else if (scenario == "revoked" || scenario == "expired-grant" || scenario == "unauthorized") {
+      http.answer(scenario == "unauthorized"
+                      ? QJsonObject{{
+                          "error",
+                          QJsonObject {
+                            {"code", "unauthorized"},
+                            {"message", "Device no longer active"}
+                          }
+                        }}
+                      : QJsonObject{{"error", scenario == "revoked" ? "account-device-inactive"
+                                                                    : "timeout"}},
+                  scenario == "unauthorized" ? 401 : 503);
       QVERIFY(nodes.status().value("authorizationExpired").toBool());
     } else {
       http.answer(

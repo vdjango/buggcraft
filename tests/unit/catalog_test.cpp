@@ -444,6 +444,27 @@ class CatalogTest : public QObject {
     QCOMPARE(session.status()["loader"].toString(), "forge");
     session.cancel();
   }
+  void content_guide_keeps_required_game_when_catalogue_omits_it() {
+    FakeCatalog port;
+    InstallCatalogSession session;
+    session.set_service(&port);
+    session.ensure_loaded();
+    const auto games = port.last;
+    session.prepare_selection("1.21.1", "fabric");
+    emit port.cached(games, {{{"26.4"}}, "26.4", "BUGG", {}});
+    QVERIFY(session.status()["game"].toString().isEmpty());
+    QVERIFY(!session.status()["ready"].toBool());
+    port.answer(games, {{{"26.4"}}, "26.4", "BUGG", {}});
+    QVERIFY(session.status()["game"].toString().isEmpty());
+    QVERIFY(session.status()["error"].toString().contains("1.21.1"));
+    session.refresh();
+    port.answer(port.last, {{{"26.4"}, {"1.21.1"}}, "26.4", "BUGG", {}});
+    QCOMPARE(port.queries[port.last].game_version, "1.21.1");
+    port.answer(port.last, {{{"0.16.0"}}, "0.16.0", "BUGG", {}});
+    QVERIFY(session.status()["ready"].toBool());
+    session.prepare_selection({}, "vanilla");
+    QCOMPARE(session.status()["game"].toString(), "26.4");
+  }
 
   void local_cache_background_refresh_and_source_isolation() {
     QTemporaryDir dir;

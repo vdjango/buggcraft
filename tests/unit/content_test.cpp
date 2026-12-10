@@ -4558,7 +4558,14 @@ TaskCard {
   void guided_creation_uses_hidden_publication_and_retry() {
     QTemporaryDir root;
     const auto game = root.path() + "/game";
-    const auto plan = content_plan("mod", "content");
+    const auto cancelled = std::make_shared<std::atomic_bool>(false);
+    const auto fixture_path = root.filePath("sample.jar");
+    archive_write(fixture_path, {}, {{"fabric.mod.json", R"({"id":"sample","version":"1"})"}},
+                  cancelled, {});
+    QFile fixture(fixture_path);
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    const auto bytes = fixture.readAll();
+    const auto plan = content_plan("mod", bytes);
     const QVariantMap spec{
         {"kind", "installWithContent"}, {"name", "Guided game"},     {"game", "1.21.1"},
         {"loader", "fabric"},           {"loaderVersion", "0.16.0"}, {"plan", plan}};
@@ -4573,8 +4580,8 @@ TaskCard {
     write_json(
         stage + '/' + staging_id + ".json",
         {{"id", staging_id}, {"bugg", QJsonObject{{"version", "1.21.1"}, {"loader", "fabric"}}}});
-    put(stage + "/mods/sample.jar", "content");
-    auto cancelled = std::make_shared<std::atomic_bool>(true);
+    put(stage + "/mods/sample.jar", bytes);
+    cancelled->store(true);
     GameOperations operation(game, root.path() + "/portable", {"官方"}, cancelled,
                              [](double, const QString&) {});
     QVERIFY_EXCEPTION_THROWN(operation.install_with_content(spec), std::runtime_error);

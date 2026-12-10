@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-set(BUGG_BUILD_VERSION "2.0.4-alpha.2" CACHE STRING "Application version for this build")
+set(BUGG_BUILD_VERSION "2.0.4-alpha.3" CACHE STRING "Application version for this build")
 if(NOT BUGG_BUILD_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta|rc|dev)\\.[0-9]+)?$")
     message(FATAL_ERROR "BUGG_BUILD_VERSION must be a numeric version or supported prerelease")
 endif()
@@ -171,6 +171,7 @@ add_subdirectory(qml/Bugg/Pages)
 add_subdirectory(qml/Bugg/Shell)
 qt_add_executable(bugg WIN32
     src/app/main.cpp
+    src/app/startup_storage.h src/app/startup_storage.cpp
     src/app/application_lifecycle.h src/app/application_lifecycle.cpp
     src/shell/desktop_environment.h
     src/shell/desktop_environment.cpp
@@ -178,7 +179,10 @@ qt_add_executable(bugg WIN32
 target_include_directories(bugg PRIVATE src)
 set_source_files_properties(qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
 set_source_files_properties(qml/EdgeDock.qml PROPERTIES QT_RESOURCE_ALIAS EdgeDock.qml)
-qt_add_qml_module(bugg URI Bugg VERSION 1.0 QML_FILES qml/Main.qml qml/EdgeDock.qml)
+qt_add_qml_module(bugg URI Bugg VERSION 1.0 QML_FILES
+    qml/Main.qml
+    qml/EdgeDock.qml
+    qml/MacStoragePrompt.qml)
 target_link_libraries(bugg PRIVATE Qt6::Quick Qt6::QuickControls2 bugg_catalog bugg_runtime bugg_presentation bugg_designsystemplugin bugg_pagesplugin bugg_shellplugin)
 if(NOT QT6_IS_SHARED_LIBS_BUILD)
     target_link_libraries(bugg PRIVATE bugg_presentationplugin)
@@ -213,6 +217,11 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
+    qt_add_executable(startup_storage_test tests/unit/startup_storage_test.cpp
+        src/app/startup_storage.h src/app/startup_storage.cpp)
+    target_include_directories(startup_storage_test PRIVATE src)
+    target_link_libraries(startup_storage_test PRIVATE Qt6::Test)
+    add_test(NAME startup_storage COMMAND startup_storage_test)
     if(TARGET bugg_native_runtime)
         add_test(NAME native_bridge_runtime COMMAND "$<TARGET_FILE_DIR:bugg>/native/bin/buggcraft-bridge.exe" --version)
         set_tests_properties(native_bridge_runtime PROPERTIES PASS_REGULAR_EXPRESSION "protocol=1")

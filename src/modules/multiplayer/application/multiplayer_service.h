@@ -34,7 +34,8 @@ class MultiplayerService : public QObject {
   void relocate_storage(const QString& cache);
   /// GUI 发起 HTTPS 设备授权；等待授权时复用原链接。失败可重试，退出/登出丢弃迟到响应。
   Q_INVOKABLE void login(const QString& origin = {});
-  Q_INVOKABLE void logout();
+  /// GUI 取消连接传 false，保留已批准的设备以便重试；显式登出/撤销传默认 true。
+  Q_INVOKABLE void logout(bool forget_credentials = true);
   /// 定时刷新使用 background；用户搜索默认交互优先，回调仍按登录代次校验。
   Q_INVOKABLE void refresh(const QString& query = {}, bool background = false);
   /// Real bridge routes; -1 restores automatic placement. Only new hosted rooms change node.

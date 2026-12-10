@@ -1,5 +1,11 @@
 #include <QCommandLineParser>
-#include <QFileInfo>
+#ifdef Q_OS_MACOS
+#include <QDir>
+#include <QEventLoop>
+#include <QSettings>
+#include <QUrl>
+#include <optional>
+#endif
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -10,6 +16,7 @@
 #include <cstdio>
 
 #include "app/application_lifecycle.h"
+#include "app/startup_storage.h"
 #include "modules/account/application/microsoft_account.h"
 #include "modules/catalog/application/content_catalog_service.h"
 #include "modules/catalog/application/game_catalog_service.h"
@@ -50,6 +57,26 @@ void diagnostic_message(QtMsgType type, const QMessageLogContext& context, const
   else
     std::fprintf(stderr, "%s\n", qPrintable(bugg::redact_diagnostic(message)));
 }
+
+#ifdef Q_OS_MACOS
+std::optional<QString> startup_storage_prompt(const QString& initial_directory,
+                                              const QString& explanation, bool request_directory) {
+  QQmlApplicationEngine prompt_engine;
+  prompt_engine.setInitialProperties({{"initialFolder", QUrl::fromLocalFile(initial_directory)},
+                                      {"explanation", explanation},
+                                      {"requestDirectory", request_directory}});
+  prompt_engine.loadFromModule("Bugg", "MacStoragePrompt");
+  if (prompt_engine.rootObjects().isEmpty()) return std::nullopt;
+
+  auto* prompt = prompt_engine.rootObjects().first();
+  QEventLoop loop;
+  if (!QObject::connect(prompt, SIGNAL(finished()), &loop, SLOT(quit()))) return std::nullopt;
+  loop.exec();
+  if (!prompt->property("accepted").toBool()) return QString{};
+  return prompt->property("selectedDirectory").toUrl().toLocalFile();
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -70,6 +97,7 @@ int main(int argc, char* argv[]) {
     return bugg::LauncherUpdateService::apply_staged(QString::fromLocal8Bit(argv[2]));
   }
   QGuiApplication app(argc, argv);
+  app.setQuitOnLastWindowClosed(false);
   QCoreApplication::setApplicationName("Bugg");
   QCoreApplication::setApplicationVersion(BUGG_VERSION);
   QCoreApplication::setOrganizationName("Buggcraft");
@@ -83,21 +111,29 @@ int main(int argc, char* argv[]) {
   previous_messages = qInstallMessageHandler(diagnostic_message);
   const auto restore_messages = qScopeGuard([] { qInstallMessageHandler(previous_messages); });
 
+  const auto application_directory = QCoreApplication::applicationDirPath();
+#ifdef Q_OS_MACOS
+  QSettings storage_settings;
+  const auto portable = bugg::resolve_macos_data_root(application_directory, storage_settings,
+                                                      startup_storage_prompt);
+  if (portable.isEmpty()) return 1;
+  const auto game =
+      !QDir(portable + "/.minecraft/versions").exists() && QDir(portable + "/versions").exists()
+          ? portable
+          : portable + "/.minecraft";
+#else
+  const auto portable = application_directory;
+  const auto game = portable + "/.minecraft";
+#endif
   bugg::DesktopEnvironment desktop;
   bugg::HttpClient http;
-  auto portable = QCoreApplication::applicationDirPath();
-#ifdef Q_OS_MACOS
-  // User data stays beside the application, outside the signed app bundle.
-  if (portable.endsWith(".app/Contents/MacOS"))
-    portable = QFileInfo(portable.chopped(15)).absolutePath();
-#endif
   const auto cache = bugg::portable_cache_root(portable);
   bugg::GameCatalogService catalog(&http, bugg::supported_download_sources(), nullptr,
                                    cache + "/catalog-cache.json");
   bugg::SourceSettings sources(nullptr, cache + "/source-settings.json");
   bugg::ContentCatalogService content_catalog;
   bugg::MicrosoftAccount account(&http, cache + "/credentials.bin");
-  bugg::GameRuntime runtime(portable, portable + "/.minecraft", &account);
+  bugg::GameRuntime runtime(portable, game, &account);
   bugg::LauncherUpdateService updates(&http, cache);
   runtime.set_content_request(content_catalog.requester());
   QObject::connect(&runtime, &bugg::GameRuntime::shader_feedback_submitted, &content_catalog,
@@ -107,9 +143,9 @@ int main(int argc, char* argv[]) {
 #ifdef BUGG_SINGLE_FILE
   const auto bridge = QCoreApplication::applicationFilePath();
 #elif defined(Q_OS_WIN)
-  const auto bridge = portable + "/native/bin/buggcraft-bridge.exe";
+  const auto bridge = application_directory + "/native/bin/buggcraft-bridge.exe";
 #else
-  const auto bridge = QCoreApplication::applicationDirPath() + "/native/bin/buggcraft-bridge";
+  const auto bridge = application_directory + "/native/bin/buggcraft-bridge";
 #endif
   bugg::MultiplayerService multiplayer(&http, cache, bridge);
   QObject::connect(&runtime, &bugg::GameRuntime::feedback_prepared, &multiplayer,
@@ -198,7 +234,6 @@ int main(int argc, char* argv[]) {
                    &bugg::ApplicationLifecycle::mounted, Qt::QueuedConnection);
   QObject::connect(&lifecycle, &bugg::ApplicationLifecycle::quit_ready, &app,
                    &QCoreApplication::quit);
-  app.setQuitOnLastWindowClosed(false);
   auto* controller = window->findChild<QObject*>("windowController");
   if (parser.isSet("theme")) {
     QMetaObject::invokeMethod(controller, "selectTheme", Q_ARG(QVariant, parser.value("theme")));

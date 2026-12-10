@@ -389,6 +389,16 @@ void ContentCatalogSession::select_version(const QString& id) {
     plan_.clear();
     plan_error_.clear();
     const auto loader = target_.value("loader").toString().toLower();
+    if (filters_.value("kind") == "mod" &&
+        (target_.isEmpty() || loader.isEmpty() || loader == "vanilla" || loader == "minecraft")) {
+      const auto selection = status();
+      request("plan", {{"projectId", project_.value("id")},
+                       {"versionId", id},
+                       {"projectTitle", project_.value("title")},
+                       {"gameVersion", selection.value("suggestedGame")},
+                       {"loader", selection.value("suggestedLoader")}});
+      return;
+    }
     if (setup_loader_.isEmpty() && filters_.value("kind") == "shader" && !target_.isEmpty() &&
         (loader.isEmpty() || loader == "vanilla" || loader == "minecraft")) {
       request("plan", {{"projectId", project_.value("id")},

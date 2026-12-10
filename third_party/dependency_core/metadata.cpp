@@ -23,6 +23,24 @@ Json strict_json(const std::string& bytes) {
     return true;
   });
 }
+// Fabric's metadata reader accepts literal line breaks in quoted descriptions.
+// Escape those bytes for the JSON parser without changing the declared text.
+std::string fabric_json(const std::string& bytes) {
+  std::string result;
+  result.reserve(bytes.size());
+  bool quoted = false;
+  bool escaped = false;
+  for (char byte : bytes) {
+    if (quoted && !escaped && (byte == '\n' || byte == '\r' || byte == '\t')) {
+      result += byte == '\n' ? "\\n" : byte == '\r' ? "\\r" : "\\t";
+      continue;
+    }
+    if (byte == '"' && !escaped) quoted = !quoted;
+    escaped = quoted && byte == '\\' && !escaped;
+    result += byte;
+  }
+  return result;
+}
 std::string id(const Json& value) {
   if (!value.is_string()) throw std::invalid_argument("missing_mod_id");
   auto result = value.get<std::string>();
@@ -73,7 +91,7 @@ std::string metadata_json(std::string_view raw) {
     if (!entry->is_string() || entry->get_ref<const std::string&>().size() > 1024 * 1024)
       throw std::invalid_argument("metadata_member_budget");
     if (path == "fabric.mod.json") {
-      const auto document = strict_json(entry->get<std::string>());
+      const auto document = strict_json(fabric_json(entry->get_ref<const std::string&>()));
       const auto identifier = id(document.at("id"));
       const auto version = id(document.at("version"));
       Json dependencies = Json::array();
@@ -116,13 +134,19 @@ std::string metadata_json(std::string_view raw) {
       if (!document.contains("mods") || !document.at("mods").is_array())
         throw std::invalid_argument("invalid_mods_toml");
       std::set<std::string> identifiers;
+      const auto declarations = document.value("dependencies", Json::object());
+      // Forge reads dependencies.<modId>. An ownerless array has no such entries.
+      if (declarations.is_array())
+        issues.push_back({{"code", "orphan_dependency_owner"},
+                          {"path", container + "!/" + path},
+                          {"detail", "dependencies"}});
       std::size_t ordinal = 0;
       for (const auto& mod : document.at("mods")) {
         const auto identifier = id(mod.at("modId"));
         if (!identifiers.insert(identifier).second) throw std::invalid_argument("duplicate_mod_id");
         Json dependencies = Json::array();
-        const auto rows =
-            document.value("dependencies", Json::object()).value(identifier, Json::array());
+        const auto rows = declarations.is_object() ? declarations.value(identifier, Json::array())
+                                                    : Json::array();
         std::size_t index = 0;
         for (const auto& row : rows) {
           auto relation = row.contains("type") ? id(row.at("type"))
@@ -181,12 +205,12 @@ std::string metadata_json(std::string_view raw) {
              {"dependencies", dependencies},
              {"raw", mod}});
       }
-      const auto declarations = document.value("dependencies", Json::object());
-      for (auto owner = declarations.begin(); owner != declarations.end(); ++owner)
-        if (!identifiers.contains(owner.key()))
-          issues.push_back({{"code", "orphan_dependency_owner"},
-                            {"path", container + "!/" + path},
-                            {"detail", owner.key()}});
+      if (declarations.is_object())
+        for (auto owner = declarations.begin(); owner != declarations.end(); ++owner)
+          if (!identifiers.contains(owner.key()))
+            issues.push_back({{"code", "orphan_dependency_owner"},
+                              {"path", container + "!/" + path},
+                              {"detail", owner.key()}});
     } else if (path == "META-INF/jarjar/metadata.json") {
       const auto document = strict_json(entry->get<std::string>());
       for (const auto& jar : document.value("jars", Json::array())) {

@@ -35,6 +35,7 @@ void InstallCatalogSession::set_service(QObject* service) {
   loaders_ = {};
   loader_catalogs_.clear();
   game_.clear();
+  pending_game_.clear();
   custom_game_ = false;
   loader_version_.clear();
   error_.clear();
@@ -114,25 +115,30 @@ void InstallCatalogSession::load_games(bool refresh) {
 
 void InstallCatalogSession::select_game(const QString& id) {
   if (!contains(games_, id)) return;
+  pending_game_.clear();
   custom_game_ = true;
   if (id == game_) return;
   game_ = id;
   load_loaders();
 }
 void InstallCatalogSession::prepare_selection(const QString& game, const QString& loader) {
-  if (game.isEmpty() ||
-      !QStringList{"vanilla", "fabric", "forge", "neoforge", "quilt"}.contains(loader))
-    return;
+  if (!QStringList{"vanilla", "fabric", "forge", "neoforge", "quilt"}.contains(loader)) return;
+  if (game.isEmpty() && pending_game_.isEmpty()) return;
   custom_name_ = false;
   loader_ = loader;
   pending_game_ = game;
-  if (contains(games_, game)) {
+  if (game.isEmpty() && !games_.preferred.isEmpty()) {
+    custom_game_ = false;
+    game_ = games_.preferred;
+    load_loaders();
+  } else if (contains(games_, game)) {
     game_ = game;
     custom_game_ = true;
-    pending_game_.clear();
     load_loaders();
   } else {
     game_.clear();
+    custom_game_ = false;
+    load_loaders();
     if (!game_request_) load_games(false);
   }
   emit status_changed();
@@ -203,16 +209,18 @@ void InstallCatalogSession::apply(quint64 request_id, const CatalogResult& resul
       games_ = result;
       // 缓存只是预览：后台发现新版本时更新默认值，已手动选择的版本保留。
       const auto previous_game = game_;
-      if (!pending_game_.isEmpty() && contains(games_, pending_game_)) {
-        game_ = pending_game_;
-        custom_game_ = true;
-        pending_game_.clear();
-      } else if (final && !pending_game_.isEmpty()) {
-        error_ = tr("所需游戏版本未在目录中找到，请选择可用版本");
-        pending_game_.clear();
+      if (!pending_game_.isEmpty()) {
+        if (contains(games_, pending_game_)) {
+          game_ = pending_game_;
+          custom_game_ = true;
+        } else {
+          game_.clear();
+          if (final) error_ = tr("游戏目录中未找到所需版本 %1，请刷新目录").arg(pending_game_);
+        }
+      } else {
+        if (!contains(games_, game_)) custom_game_ = false;
+        if (!custom_game_) game_ = result.preferred;
       }
-      if (!contains(games_, game_)) custom_game_ = false;
-      if (!custom_game_) game_ = result.preferred;
       if (previous_game != game_) load_loaders();
     }
   } else if (loader_requests_.contains(request_id)) {

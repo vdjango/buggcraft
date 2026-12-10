@@ -61,15 +61,26 @@ jobs:
         shell: bash
         run: |
           options=()
+          testing=OFF
           if [[ "$RUNNER_OS" == macOS ]]; then
+            testing=ON
             options+=("-DCMAKE_OSX_ARCHITECTURES=${{ matrix.cpu }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DOPENSSL_USE_STATIC_LIBS=ON "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)")
           fi
-          cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUGG_DESKTOP_PACKAGE=ON '-DBUGG_LANGUAGE_ASSET_VERSION=${{ steps.version.outputs.value }}' "${options[@]}"
+          cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING="$testing" -DBUGG_DESKTOP_PACKAGE=ON '-DBUGG_LANGUAGE_ASSET_VERSION=${{ steps.version.outputs.value }}' "${options[@]}"
       - name: Build and deploy Qt application
         shell: bash
         run: |
           cmake --build build-desktop --target bugg bugg_presentationplugin --parallel 3
           cmake --install build-desktop --prefix "$PWD/deployed"
+      - name: Test macOS storage and content compatibility
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cmake --build build-desktop --target startup_storage_test catalog_test runtime_test --parallel 3
+          ctest --test-dir build-desktop -R '^(startup_storage|catalogs|qml_component_boundaries)$' --output-on-failure
+          build-desktop/runtime_test \
+            storage_choices_apply_immediately_and_survive_portable_relocation \
+            pack_mod_metadata_accepts_ownerless_forge_dependencies_and_fabric_descriptions
       - name: Stage published native bridge and package
         env:
           GH_TOKEN: ${{ github.token }}

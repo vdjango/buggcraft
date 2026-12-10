@@ -43,7 +43,7 @@ PageLayout {
             objectName: "catalogRefreshButton"
             iconName: "refresh"
             accessibleName: qsTr("刷新版本")
-            visible: !root.contentTitle
+            visible: !root.contentTitle || !!root.catalog.error
             enabled: !root.catalog.refreshing
             onClicked: root.refreshRequested()
         }
