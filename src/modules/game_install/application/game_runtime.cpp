@@ -299,7 +299,6 @@ void GameRuntime::persist_tasks() {
     if (task.value("kind") == "launch") continue;
     task["specification"] = specifications_.value(task.value("id").toString());
     stored.append(task);
-    if (stored.size() >= 100) break;
   }
   settings_["tasks"] = stored;
   save_settings();
@@ -341,7 +340,7 @@ void GameRuntime::update_content_item(const QString& id, const QVariantMap& item
       replaced = true;
       break;
     }
-    if (!replaced && items.size() < 128) items.append(item);
+    if (!replaced) items.append(item);
     task["contentItems"] = items;
     if (item.contains("aggregateSpeedText") && !item.value("aggregateSpeedText").isNull()) {
       task["downloadSpeed"] = item.value("aggregateSpeedText");
@@ -562,7 +561,7 @@ void GameRuntime::run_operation(const QString& id, const QVariantMap& specificat
           safe_path(game_root, "versions/" + specification.value("id").toString() + "/mods"));
       const int mod_count =
           mods_directory.entryList({"*.jar"}, QDir::Files | QDir::NoSymLinks, QDir::Name).size();
-      const int hosted_players = qBound(1, contributions.value("hostPlayerCount", 1).toInt(), 32);
+      const int hosted_players = qMax(1, contributions.value("hostPlayerCount", 1).toInt());
       const int memory =
           settings.value("automatic", true).toBool()
               ? automatic_memory_mb(snapshot, mod_count, hosted_players,
@@ -576,7 +575,7 @@ void GameRuntime::run_operation(const QString& id, const QVariantMap& specificat
               environment_[it.key()] = it.value();
             environment_["maximumMemoryMB"] = memory_limit_mb(snapshot);
             launch_memory_ = {{"allocatedMB", memory}, {"instance", launch_id_}};
-            if (memory < kMinimumAutomaticMemoryMB + qMin(mod_count, 10000) * 20)
+            if (memory < kMinimumAutomaticMemoryMB + qint64(mod_count) * 20)
               launch_memory_["notice"] = QCoreApplication::translate(
                   "Bugg",
                   "BUGG 检测到可用内存较紧张，正在努力启动；如失败，建议退出不常用的软件。");
@@ -835,14 +834,11 @@ bool GameRuntime::set_preference(const QString& key, const QVariant& input) {
         key == "autoDependencies" || key == "anonymousUsage" || key == "backgroundOnPages" ||
         key == "backgroundSoundEnabled") &&
        value.metaType().id() != QMetaType::Bool) ||
-      (key == "multiplayerOrigin" &&
-       (value.metaType().id() != QMetaType::QString || value.toString().size() > 2048)) ||
+      (key == "multiplayerOrigin" && value.metaType().id() != QMetaType::QString) ||
       (key == "agreementRevision" &&
        (value.metaType().id() != QMetaType::QString || value.toString().size() != 10 ||
         !QDate::fromString(value.toString(), Qt::ISODate).isValid())) ||
-      (key == "backgrounds" && value.toList().size() > 100) ||
-      (key == "backgroundDirectory" &&
-       (value.metaType().id() != QMetaType::QString || value.toString().size() > 4096)) ||
+      (key == "backgroundDirectory" && value.metaType().id() != QMetaType::QString) ||
       (key == "backgroundStyle" &&
        !QStringList{"none", "top", "edges", "full"}.contains(value.toString())) ||
       ((key == "backgroundBlur" || key == "backgroundVignette" || key == "surfaceOpacity" ||
@@ -898,7 +894,7 @@ void GameRuntime::set_background_folder(const QString& url) {
             folder,
             {"*.png", "*.jpg", "*.jpeg", "*.webp", "*.mp4", "*.m4v", "*.mov", "*.webm", "*.mkv"},
             QDir::Files | QDir::NoSymLinks);
-        while (entries.hasNext() && images.size() < 100) {
+        while (entries.hasNext()) {
           check_cancelled(cancelled);
           images.append(QUrl::fromLocalFile(entries.next()).toString());
         }

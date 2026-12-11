@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <limits>
 #include <stdexcept>
 #ifdef Q_OS_WIN
 #define NOMINMAX
@@ -19,7 +20,7 @@ QByteArray load_credentials(const QString& path) {
 #ifdef Q_OS_WIN
   QFile file(path);
   if (!file.exists()) return {};
-  if (!file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024)
+  if (!file.open(QIODevice::ReadOnly) || file.size() > std::numeric_limits<DWORD>::max())
     throw std::runtime_error(QCoreApplication::translate("Bugg", "无法读取安全凭据").toStdString());
   auto encrypted = file.readAll();
   DATA_BLOB input{DWORD(encrypted.size()), reinterpret_cast<BYTE*>(encrypted.data())}, output{};

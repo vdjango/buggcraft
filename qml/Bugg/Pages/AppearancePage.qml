@@ -35,7 +35,7 @@ PageLayout {
     }
     DirectoryPicker {
         id: folderPicker
-        title: qsTr("选择背景文件夹（最多 100 项）")
+        title: qsTr("选择背景文件夹")
         onDirectoryChosen: path => root.folderChosen(path)
     }
     SelectField {

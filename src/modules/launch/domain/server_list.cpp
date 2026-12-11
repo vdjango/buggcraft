@@ -2,6 +2,7 @@
 
 #include <QDataStream>
 #include <QFile>
+#include <QList>
 #include <QSaveFile>
 #include <stdexcept>
 
@@ -25,31 +26,57 @@ class NbtCursor {
     return result;
   }
   QByteArray text() { return take(number(2)); }
-  void skip(int tag, int depth = 0) {
-    if (depth > 32) throw std::runtime_error("servers.dat nesting exceeds limit");
-    if (tag >= 1 && tag <= 6) {
-      const int sizes[] = {0, 1, 2, 4, 8, 4, 8};
-      take(sizes[tag]);
-    } else if (tag == 8)
-      text();
-    else if (tag == 7 || tag == 11 || tag == 12) {
-      const auto count = number(4);
-      if (count > 4 * 1024 * 1024) throw std::runtime_error("servers.dat array exceeds limit");
-      take(count * (tag == 7 ? 1 : tag == 11 ? 4 : 8));
-    } else if (tag == 9) {
-      const auto child = number(1), count = number(4);
-      if (count > 10000 || (!child && count)) throw std::runtime_error("Invalid server list");
-      for (quint64 i = 0; i < count; ++i) skip(child, depth + 1);
-    } else if (tag == 10) {
-      for (int i = 0; i < 10000; ++i) {
-        const auto child = number(1);
-        if (!child) return;
+  qint32 count() { return static_cast<qint32>(number(4)); }
+  void skip(int tag) {
+    struct Frame {
+      int tag;
+      qint32 remaining;
+    };
+    QList<Frame> stack;
+    int current = tag;
+    while (true) {
+      if (current >= 1 && current <= 6) {
+        const int sizes[] = {0, 1, 2, 4, 8, 4, 8};
+        take(sizes[current]);
+      } else if (current == 8) {
         text();
-        skip(child, depth + 1);
+      } else if (current == 7 || current == 11 || current == 12) {
+        const auto length = count();
+        if (length < 0) throw std::runtime_error("Invalid servers.dat array");
+        take(qsizetype(length) * (current == 7 ? 1 : current == 11 ? 4 : 8));
+      } else if (current == 9) {
+        const auto child = number(1);
+        const auto length = count();
+        if (length < 0 || (!child && length)) throw std::runtime_error("Invalid server list");
+        if (length) stack.append({int(child), length});
+      } else if (current == 10) {
+        stack.append({10, -1});
+      } else {
+        throw std::runtime_error("Unknown servers.dat tag");
       }
-      throw std::runtime_error("servers.dat compound exceeds limit");
-    } else
-      throw std::runtime_error("Unknown servers.dat tag");
+      current = 0;
+      while (!stack.isEmpty()) {
+        auto& frame = stack.last();
+        if (frame.remaining < 0) {
+          const auto child = number(1);
+          if (!child) {
+            stack.removeLast();
+            continue;
+          }
+          text();
+          current = int(child);
+          break;
+        }
+        if (frame.remaining == 0) {
+          stack.removeLast();
+          continue;
+        }
+        --frame.remaining;
+        current = frame.tag;
+        break;
+      }
+      if (!current && stack.isEmpty()) return;
+    }
   }
 };
 QByteArray modified_utf8(QString value) {
@@ -71,7 +98,7 @@ QByteArray modified_utf8(QString value) {
   return bytes;
 }
 void text(QDataStream& stream, const QByteArray& value) {
-  if (value.size() > 65535) throw std::runtime_error("Server name exceeds limit");
+  if (value.size() > 65535) throw std::runtime_error("String does not fit the NBT format");
   stream << quint16(value.size());
   stream.writeRawData(value.data(), value.size());
 }
@@ -85,8 +112,7 @@ void save_room_server(const QString& directory, const QString& title, const QStr
   QByteArray extra;
   QList<QByteArray> servers;
   if (input.exists()) {
-    if (input.size() > 4 * 1024 * 1024 || !input.open(QIODevice::ReadOnly))
-      throw std::runtime_error("Cannot read servers.dat");
+    if (!input.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot read servers.dat");
     NbtCursor cursor(input.readAll());
     if (cursor.number(1) != 10) throw std::runtime_error("Invalid servers.dat root");
     cursor.text();
@@ -99,10 +125,11 @@ void save_room_server(const QString& directory, const QString& title, const QStr
       if (key == "servers") {
         if (found || tag != 9) throw std::runtime_error("Invalid servers.dat list");
         found = true;
-        const auto child = cursor.number(1), count = cursor.number(4);
-        if (count > 10000 || (child != 10 && !(child == 0 && count == 0)))
-          throw std::runtime_error("Server list exceeds limit");
-        for (quint64 i = 0; i < count; ++i) {
+        const auto child = cursor.number(1);
+        const auto count = cursor.count();
+        if (count < 0 || (child != 10 && !(child == 0 && count == 0)))
+          throw std::runtime_error("Invalid servers.dat list");
+        for (qint32 i = 0; i < count; ++i) {
           const auto start = cursor.position;
           bool managed = false;
           QByteArray name, ip;
@@ -135,7 +162,7 @@ void save_room_server(const QString& directory, const QString& title, const QStr
   QDataStream entry(&room, QIODevice::WriteOnly);
   entry << quint8(8);
   text(entry, "name");
-  text(entry, modified_utf8("BUGG · " + title.left(80)));
+  text(entry, modified_utf8("BUGG · " + title));
   entry << quint8(8);
   text(entry, "ip");
   text(entry, address.toUtf8());

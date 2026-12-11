@@ -114,10 +114,13 @@ jobs:
             feedback_without_login_reaches_the_native_uploader \
             resource_download_retries_skipped_origin_if_fallback_lacks_file \
             storage_choices_apply_immediately_and_survive_portable_relocation \
+            imported_profiles_resolve_local_inheritance_and_modern_neoforge \
+            background_folder_and_effect_preferences_are_complete_and_persisted \
             complete_client_zip_import_uses_existing_transaction \
             large_mod_jar_can_be_inspected \
             large_signed_manifest_keeps_main_attributes \
             deeply_nested_mod_jars_are_scanned \
+            diagnostic_snapshot_preserves_events_after_two_mebibytes \
             pack_mod_metadata_accepts_ownerless_forge_dependencies_and_fabric_descriptions
       - name: Stage native bridge and package
         shell: bash

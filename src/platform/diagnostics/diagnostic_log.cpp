@@ -17,8 +17,6 @@ namespace {
 struct Journal {
   QMutex mutex;
   std::deque<QByteArray> events;
-  qsizetype bytes = 0;
-  quint64 dropped = 0;
   const QString session = QUuid::createUuid().toString(QUuid::WithoutBraces);
 };
 Journal& journal() {
@@ -63,32 +61,22 @@ void record_diagnostic(const QString& event, const QJsonObject& fields) {
   auto object = fields;
   object["event"] = event;
   object["utc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
-  // Callers supply allowlisted fields; clipping keeps malformed remote data bounded.
+  // Callers supply allowlisted fields and redaction runs before storage.
   auto bytes =
       redact_diagnostic(QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact)))
           .toUtf8();
-  if (bytes.size() > 16384) return;
   bytes.append('\n');
   auto& state = journal();
   QMutexLocker lock(&state.mutex);
-  state.bytes += bytes.size();
   state.events.push_back(std::move(bytes));
-  while (state.bytes > 2 * 1024 * 1024 || state.events.size() > 8192) {
-    state.bytes -= state.events.front().size();
-    state.events.pop_front();
-    ++state.dropped;
-  }
 }
 
 QByteArray diagnostic_snapshot() {
   auto& state = journal();
   QMutexLocker lock(&state.mutex);
-  auto result = QJsonDocument(QJsonObject{{"event", "journal"},
-                                          {"session", state.session},
-                                          {"dropped", qint64(state.dropped)}})
+  auto result = QJsonDocument(QJsonObject{{"event", "journal"}, {"session", state.session}})
                     .toJson(QJsonDocument::Compact);
   result.append('\n');
-  result.reserve(result.size() + state.bytes);
   for (const auto& line : state.events) result.append(line);
   return result;
 }
@@ -100,8 +88,8 @@ void checkpoint_diagnostics(const QString& cache_root) {
   const auto path = cache_root + "/logs/downloads.jsonl";
   if (!QDir().mkpath(cache_root + "/logs")) return;
   QFile old(path);
-  if (old.open(QIODevice::ReadOnly) && old.size() <= 2 * 1024 * 1024 + 1024) {
-    const auto header = old.readLine(1024);
+  if (old.open(QIODevice::ReadOnly)) {
+    const auto header = old.readLine();
     if (QJsonDocument::fromJson(header).object().value("session") !=
         QJsonDocument::fromJson(bytes.first(bytes.indexOf('\n') + 1)).object().value("session")) {
       QSaveFile previous(cache_root + "/logs/downloads.previous.jsonl");

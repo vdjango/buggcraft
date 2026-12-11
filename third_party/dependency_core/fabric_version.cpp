@@ -26,7 +26,7 @@ std::vector<std::string_view> split(std::string_view value, char separator) {
   return result;
 }
 bool valid_text(std::string_view text) {
-  return !text.empty() && text.size() <= 1024 && text.find("${") == text.npos &&
+  return !text.empty() && text.find("${") == text.npos &&
          std::all_of(text.begin(), text.end(), [](unsigned char c) { return c > 32 && c < 127; });
 }
 std::optional<Semantic> semantic(std::string_view value, bool wildcard) {
@@ -59,7 +59,6 @@ std::optional<Semantic> semantic(std::string_view value, bool wildcard) {
       result.parts.push_back(number);
     }
   }
-  if (result.parts.size() > 64) return {};
   return result;
 }
 int sign(int value) { return (value > 0) - (value < 0); }
@@ -130,12 +129,10 @@ std::optional<bool> term(std::string_view version, std::string_view expression) 
 }
 }  // namespace
 std::optional<bool> matches_fabric(std::string_view version, std::string_view expression) {
-  if (!valid_text(version) || expression.size() > 4096) return {};
+  if (!valid_text(version)) return {};
   bool result = true;
-  std::size_t count = 0;
   for (auto item : split(expression, ' ')) {
     if (item.empty() || item == "*") continue;
-    if (++count > 64) return {};
     auto matched = term(version, item);
     if (!matched) return {};
     result &= *matched;

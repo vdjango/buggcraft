@@ -173,10 +173,6 @@ void MultiplayerService::submit_feedback(const QString& message, const QString& 
   const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
   const QJsonObject metadata{
       {"id", id}, {"message", message}, {"expected", expected}, {"contact", contact}};
-  if (QJsonDocument(metadata).toJson(QJsonDocument::Compact).size() > 6000) {
-    reject(tr("问题、期望与联系方式合计过长，请简述问题后重试"));
-    return;
-  }
   feedback_ = {{"busy", true}};
   emit changed();
   bridge_.call(
@@ -200,7 +196,7 @@ void MultiplayerService::submit_feedback(const QString& message, const QString& 
 }
 void MultiplayerService::report(const QString& error) {
   if (closing_) return;
-  record_diagnostic("multiplayer.error", {{"error", error.left(4000)}});
+  record_diagnostic("multiplayer.error", {{"error", error}});
   if (!renewing_ && !node_.isEmpty() && device_authorization_rejected(error)) {
     expire_authorization(tr("节点授权已失效，请重新登录"));
     return;
@@ -211,7 +207,7 @@ void MultiplayerService::report(const QString& error) {
       QDateTime::currentDateTimeUtc() >= renewal_retry_) {
     renew_profile();
   }
-  status_["error"] = error.left(300);
+  status_["error"] = error;
   emit changed();
 }
 void MultiplayerService::post(const QString& path, const QJsonObject& body,
@@ -226,7 +222,6 @@ void MultiplayerService::post(const QString& path, const QJsonObject& body,
   request.method = "POST";
   request.body = QJsonDocument(body).toJson(QJsonDocument::Compact);
   request.headers = {{"Content-Type", "application/json"}, {"Cache-Control", "no-store"}};
-  request.maximum_bytes = 65536;
   request.total_ms = 15000;
   // 凭据请求绝不跨 origin 跳转，包括同站名升级/重定向。
   request.blocked_redirect_hosts = {request.url.host()};
@@ -412,7 +407,7 @@ void MultiplayerService::connect_profile() {
             detail.contains("No reachable managed node"))
           status_["error"] = tr("账号已授权，暂时没有可用的联机节点，请重试连接。");
         else if (detail.contains("curl=28")) {
-          record_diagnostic("multiplayer.error", {{"error", detail.left(4000)}});
+          record_diagnostic("multiplayer.error", {{"error", detail}});
           status_["error"] = tr("连接联机服务超时，请检查网络后重试。");
         } else
           status_["error"] = detail;
@@ -596,10 +591,6 @@ void MultiplayerService::apply_room_events(const QJsonArray& events) {
                                   {"sender", event["sender"].toString()},
                                   {"text", event["text"].toString()},
                                   {"time", event["time"].toVariant()}});
-      while (messages.size() > 200) {
-        message_ids_.remove(messages.first().toMap().value("id").toString());
-        messages.removeFirst();
-      }
       status_.remove("chatError");
     } else if (type == "members" && event["snapshot"].isObject()) {
       status_["room"] = room;
@@ -907,7 +898,7 @@ void MultiplayerService::node_routes(const QString& method, const QJsonObject& p
 }
 void MultiplayerService::refresh(const QString& query, bool background) {
   if (closing_ || node_.isEmpty() || status_.value("loading").toBool()) return;
-  room_query_ = query.left(100);
+  room_query_ = query;
   const auto generation = generation_;
   const auto node = node_;
   const auto priority =
@@ -1440,8 +1431,6 @@ void MultiplayerService::social(const QString& operation, const QString& target,
               candidates.append(QVariantMap{
                   {"account", account}, {"username", name}, {"friendCode", friend_code(account)}});
             }
-            if (accounts.size() > 8)
-              detail = QCoreApplication::translate("Bugg", "账号查询结果无效，请重试");
             if (candidates.isEmpty())
               detail = QCoreApplication::translate("Bugg", "未找到账号，请核对好友码或用户名");
           }

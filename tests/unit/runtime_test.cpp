@@ -259,24 +259,24 @@ class RuntimeTest : public QObject {
     QCOMPARE(updates.status().value("state").toString(), "idle");
     updates.check();
     QCOMPARE(QUrlQuery(http.requests.last().url).queryItemValue("channel"), "stable");
-    QCOMPARE(QUrlQuery(http.requests.last().url).queryItemValue("current"), "2.0.1");
+    QCOMPARE(QUrlQuery(http.requests.last().url).queryItemValue("current"), BUGG_VERSION);
     http.answer({{"update_available", false}});
     QCOMPARE(updates.status().value("state").toString(), "latest");
     updates.check();
     QJsonObject asset{
-        {"url", "https://download.bugg.icu/api/launcher/assets/2.0.2/Bugg-native.zip"},
+        {"url", "https://download.bugg.icu/api/launcher/assets/999.0.0/Bugg-native.zip"},
         {"size", 1024},
         {"sha256", QString(64, 'a')}};
-    http.answer({{"update_available", true}, {"version", "2.0.2"}, {"asset", asset}});
+    http.answer({{"update_available", true}, {"version", "999.0.0"}, {"asset", asset}});
     QCOMPARE(updates.status().value("state").toString(), "available");
     QVERIFY(updates.status().value("automaticPackage").toBool());
     updates.check();
-    http.answer({{"update_available", true}, {"version", "2.0.2-dev.3"}, {"asset", asset}});
+    http.answer({{"update_available", true}, {"version", "999.0.0-dev.3"}, {"asset", asset}});
     QCOMPARE(updates.status().value("state").toString(), "available");
-    QCOMPARE(updates.status().value("version").toString(), "2.0.2-dev.3");
+    QCOMPARE(updates.status().value("version").toString(), "999.0.0-dev.3");
     updates.check();
     asset["url"] = "https://untrusted.example/package.zip";
-    http.answer({{"update_available", true}, {"version", "2.0.2"}, {"asset", asset}});
+    http.answer({{"update_available", true}, {"version", "999.0.0"}, {"asset", asset}});
     QCOMPARE(updates.status().value("state").toString(), "error");
     updates.check();
     const auto late = http.sequence;
@@ -569,7 +569,7 @@ class RuntimeTest : public QObject {
     service.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(!service.busy(), 10000);
   }
-  void packaged_bridge_rejects_oversize_and_full_queue_without_breaking_rpc() {
+  void packaged_bridge_preserves_queued_requests_and_rpc_frame_limit() {
     NativeBridge bridge(native_test_engine());
     QString failure;
     bool rejected = false;
@@ -582,16 +582,12 @@ class RuntimeTest : public QObject {
                 });
     QTRY_VERIFY(rejected);
     QVERIFY(failure.contains(QStringLiteral("超过限制")));
-    int succeeded = 0, overflow = 0;
-    for (int i = 0; i < 33; ++i)
+    int succeeded = 0;
+    for (int i = 0; i < 40; ++i)
       bridge.call("bridge.initialize", {}, [&](const QJsonObject& result, const QString& error) {
-        if (error.contains(QStringLiteral("请求较多")))
-          ++overflow;
-        else if (error.isEmpty() && result["protocol"].toInt() == 1)
-          ++succeeded;
+        if (error.isEmpty() && result["protocol"].toInt() == 1) ++succeeded;
       });
-    QTRY_COMPARE_WITH_TIMEOUT(succeeded, 32, 15000);
-    QCOMPARE(overflow, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(succeeded, 40, 15000);
     QSignalSpy drained(&bridge, &NativeBridge::drained);
     bridge.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(!drained.isEmpty(), 10000);
@@ -1469,7 +1465,10 @@ class RuntimeTest : public QObject {
     QTRY_COMPARE(languages.code(), QString("en_us"));
     const auto downloaded = server.requests;
     QVERIFY(downloaded >= 2);
-    QVERIFY(server.paths.last().startsWith("/1.0.0/Bugg-language-"));
+    const auto manifest = read_json(":/bugg/assets/i18n/packs.json");
+    QCOMPARE(server.paths.last(),
+             '/' + manifest["version"].toString() + '/' +
+                 manifest["packs"].toObject()["en_us"].toObject()["file"].toString());
     QCOMPARE(QDir(cache.path() + "/languages").entryList({"*.qm"}, QDir::Files).size(), 1);
     server.delay_ms = 400;
     QVERIFY(languages.set_code("ja_jp"));
@@ -1640,6 +1639,23 @@ class RuntimeTest : public QObject {
     QVERIFY_EXCEPTION_THROWN(operation.load_version("Missing", false), std::runtime_error);
     write_json(game + "/versions/Missing/Missing.json", {{"id", "Missing"}});
     QCOMPARE(operation.load_version("Missing", false)["id"].toString(), QString("Missing"));
+    QString parent = "Base";
+    for (int i = 0; i < 24; ++i) {
+      const auto profile = QString("Layer-%1").arg(i);
+      write_json(game + "/versions/" + profile + '/' + profile + ".json",
+                 {{"id", profile}, {"inheritsFrom", parent}});
+      parent = profile;
+    }
+    const auto inherited = operation.load_version(parent, false);
+    QCOMPARE(inherited["jar"].toString(), QString("1.21.1"));
+    QCOMPARE(inherited["id"].toString(), parent);
+    write_json(game + "/versions/Base/Base.json", {{"id", "Base"}, {"inheritsFrom", parent}});
+    QVERIFY_EXCEPTION_THROWN(operation.load_version(parent, false), std::runtime_error);
+    write_json(
+        game + "/versions/Base/Base.json",
+        {{"id", "Base"},
+         {"jar", "1.21.1"},
+         {"libraries", QJsonArray{QJsonObject{{"name", "net.fabricmc:fabric-loader:0.18.0"}}}}});
     HttpClient http;
     MicrosoftAccount account(&http, root.filePath("credentials.bin"));
     GameRuntime runtime(root.path(), game, &account);
@@ -1661,7 +1677,7 @@ class RuntimeTest : public QObject {
     QCOMPARE(find("Orphan").value("version").toString(), QString("1.21.1"));
     runtime.shutdown();
   }
-  void background_folder_and_effect_preferences_are_bounded_and_persisted() {
+  void background_folder_and_effect_preferences_are_complete_and_persisted() {
     QTemporaryDir root;
     const auto folder = root.filePath("壁纸");
     QDir().mkpath(folder);
@@ -1669,6 +1685,10 @@ class RuntimeTest : public QObject {
       QFile file(folder + '/' + name);
       QVERIFY(file.open(QIODevice::WriteOnly));
       file.write("test image selection only");
+    }
+    for (int i = 0; i < 100; ++i) {
+      QFile file(folder + QString("/wallpaper-%1.jpg").arg(i));
+      QVERIFY(file.open(QIODevice::WriteOnly));
     }
     HttpClient http;
     MicrosoftAccount account(&http, root.filePath("credentials.bin"));
@@ -1697,7 +1717,8 @@ class RuntimeTest : public QObject {
     QVERIFY(!runtime.set_preference("pageTextColor", "invalid"));
     QVERIFY(!runtime.set_preference("backgroundStyle", "invalid"));
     runtime.set_background_folder(QUrl::fromLocalFile(folder).toString());
-    QTRY_COMPARE_WITH_TIMEOUT(runtime.preferences().value("backgrounds").toList().size(), 4, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(runtime.preferences().value("backgrounds").toList().size(), 104,
+                              5000);
     const auto images = runtime.preferences().value("backgrounds");
     QSignalSpy notices(&runtime, &GameRuntime::notice);
     runtime.set_background_folder(QUrl::fromLocalFile(root.filePath("missing")).toString());
@@ -2523,7 +2544,6 @@ class RuntimeTest : public QObject {
     request.url = QUrl(QString("http://127.0.0.1:%1/file").arg(server.serverPort()));
     request.sha1 = QCryptographicHash::hash(payload, QCryptographicHash::Sha1).toHex();
     request.expected_size = payload.size();
-    request.maximum_bytes = payload.size() + 1;
     QList<qint64> times;
     for (const int connections : {1, 3, 6, 6, 3, 1}) {
       ranged = full = 0;
@@ -2641,7 +2661,6 @@ class RuntimeTest : public QObject {
     request.url.setPath("/piece-queue");
     request.output_path = root.filePath("piece-queue");
     request.expected_size = payload.size();
-    request.maximum_bytes = payload.size() + 1;
     request.sha1 = QCryptographicHash::hash(payload, QCryptographicHash::Sha1).toHex();
     request.range_connections = 6;
     QSignalSpy queued_response(&http, &HttpClient::response);
@@ -3054,6 +3073,15 @@ class RuntimeTest : public QObject {
     QVERIFY(events.contains("http.finish"));
     QVERIFY(events.contains("download.attempt"));
   }
+  void diagnostic_snapshot_preserves_events_after_two_mebibytes() {
+    record_diagnostic("journal.fixture.start");
+    record_diagnostic("journal.fixture.payload", {{"message", QString(2 * 1024 * 1024, 'x')}});
+    record_diagnostic("journal.fixture.end");
+    const auto events = diagnostic_snapshot();
+    QVERIFY(events.contains("journal.fixture.start"));
+    QVERIFY(events.contains("journal.fixture.payload"));
+    QVERIFY(events.contains("journal.fixture.end"));
+  }
   void slow_source_switches_and_keeps_verified_atomic_downloads() {
     QTcpServer server;
     QVERIFY(server.listen(QHostAddress::LocalHost));
@@ -3113,7 +3141,7 @@ class RuntimeTest : public QObject {
     QCOMPARE(file.readAll(), payload);
     QVERIFY(!QFile::exists(root.filePath("file.jar.part")));
   }
-  void diagnostics_export_is_bounded_redacted_and_does_not_collect_credentials() {
+  void diagnostics_export_is_redacted_and_does_not_collect_credentials() {
     QTemporaryDir root;
     const auto instance = root.path() + "/.minecraft/versions/diagnostic";
     const auto cancelled = std::make_shared<std::atomic_bool>(false);
@@ -3130,12 +3158,9 @@ class RuntimeTest : public QObject {
     HttpClient http;
     MicrosoftAccount account(&http, root.filePath("credentials.bin"));
     GameRuntime runtime(root.path(), root.filePath(".minecraft"), &account);
-    runtime.initialize();
-    QTRY_VERIFY_WITH_TIMEOUT(!runtime.loading_instances(), 15000);
-    QVERIFY(runtime.set_preference("selectedInstance", "diagnostic"));
-    QDir().mkpath(runtime.cache_root() + "/logs");
+    QVERIFY(QDir().mkpath(runtime.cache_root() + "/logs"));
     QFile log(runtime.cache_root() + "/logs/install.log");
-    QVERIFY(log.open(QIODevice::WriteOnly));
+    QVERIFY2(log.open(QIODevice::WriteOnly), qPrintable(log.errorString()));
     log.write(
         "access_token=SECRET1 password:SECRET2 Authorization: Bearer SECRET3\n"
         "GET https://user:SECRET4@example.com/file.jar?token=SECRET5#SECRET6\n"
@@ -3145,6 +3170,9 @@ class RuntimeTest : public QObject {
     QVERIFY(credentials.open(QIODevice::WriteOnly));
     credentials.write("NEVER_EXPORT_THIS");
     credentials.close();
+    runtime.initialize();
+    QTRY_VERIFY_WITH_TIMEOUT(!runtime.loading_instances(), 15000);
+    QVERIFY(runtime.set_preference("selectedInstance", "diagnostic"));
     record_diagnostic("export.regression", {{"file", "test.jar"}});
     const auto path = root.filePath("diagnostics.zip");
     runtime.export_diagnostics(QUrl::fromLocalFile(path).toString());

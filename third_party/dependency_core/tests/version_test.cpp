@@ -28,6 +28,12 @@ int main() {
         "extended version is not an exact equality");
   check(matches_maven("60.0.4.0.1.101", "[60.0.4,60.0.5)") == true,
         "extended version remains below next component");
+  std::string long_version = "1";
+  for (int i = 0; i < 2048; ++i) long_version += "-1";
+  check(compare_maven(long_version + "-1", long_version + "-2") == -1,
+        "long Maven versions retain their nested comparison");
+  check(matches_maven(long_version, "[" + long_version + "]") == true,
+        "long Maven versions can be matched");
   check(matches_maven("2", "[1,2)") == false, "exclusive upper boundary");
   check(matches_maven("1", "[1,2)") == true, "inclusive lower boundary");
   check(matches_maven("1.1", "(,1],[1.2,)") == false, "union gap");

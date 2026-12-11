@@ -31,10 +31,9 @@ struct HttpRequest {
   QMap<QByteArray, QByteArray> headers;
   QStringList blocked_redirect_hosts;
   QString output_path;
-  /// 非空才流式计算并核对 SHA-1；大小/响应上限始终按各自字段执行。
+  /// 非空才流式计算并核对 SHA-1；提供预期大小时校验大小。
   QByteArray sha1;
   qint64 expected_size = -1;
-  qint64 maximum_bytes = 8 * 1024 * 1024;
   int total_ms = 45000;
   /// Optional cold-origin first body allowance; after data arrives idle_ms applies.
   int first_byte_ms = 0;
@@ -60,10 +59,10 @@ class HttpClient : public QObject {
   explicit HttpClient(QObject* parent = nullptr, HttpTimeouts timeouts = {},
                       int connections_per_host = 6);
   ~HttpClient() override;
-  /// 接受 HTTP(S)，默认 15 秒无进展/45 秒总超时；8 MiB 上限；TLS 错误不会忽略。
+  /// 接受 HTTP(S)，默认 15 秒无进展/45 秒总超时；TLS 错误不会忽略。
   /// 返回客户端生成的 ID；所有成功/失败均在事件循环返回，不同步发信号。
   virtual quint64 get(const QUrl& url, const QStringList& blocked_redirect_hosts = {});
-  /// 异步请求；错误响应仍返回有限 body 和状态码，供 OAuth 轮询。绝不记录凭据。
+  /// 异步请求；错误响应仍返回 body 和状态码，供 OAuth 轮询。绝不记录凭据。
   /// cancel 撤销所有完成通知；落盘、哈希仅在工作线程调用。
   virtual quint64 request(const HttpRequest& request);
   virtual void cancel(quint64 request_id);

@@ -319,7 +319,6 @@ void GameRuntime::answer_shader_feedback(const QString& token, const QString& ou
           auto answered = settings_.value("shaderFeedbackAnswered").toStringList();
           answered.removeAll(token);
           answered.append(token);
-          while (answered.size() > 128) answered.removeFirst();
           settings_["shaderFeedbackAnswered"] = answered;
           save_settings();
           shader_feedback_.clear();

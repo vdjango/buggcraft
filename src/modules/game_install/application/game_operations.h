@@ -109,7 +109,6 @@ class GameOperations {
   QVariantMap dependency_context_;
   ContentRequest dependency_request_;
   QList<GameResource> pack_resources_;
-  QSet<QString> resolving_;
 };
 }  // namespace bugg
 #endif

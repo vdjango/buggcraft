@@ -66,7 +66,7 @@ SourceSettings::SourceSettings(QObject* parent, QString storage_path)
   watcher->setFuture(QtConcurrent::run([path = storage_path_] {
     QFile file(path);
     if (!file.exists()) return StoredSource{};
-    if (!file.open(QIODevice::ReadOnly) || file.size() > 8192)
+    if (!file.open(QIODevice::ReadOnly))
       return StoredSource{{}, QCoreApplication::translate("Bugg", "来源设置读取失败，暂用 BUGG")};
     const auto doc = QJsonDocument::fromJson(file.readAll());
     // 旧版单独的游戏源键只在读取时兼容，不保留第二份设置。

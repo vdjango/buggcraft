@@ -104,7 +104,7 @@ class GameRuntime : public GameRuntimePort {
   Q_INVOKABLE void reset_instance_settings(const QString& id);
   /// GUI 通用设置唯一入口：language / concurrency / afterLaunch；同值不重复保存。
   Q_INVOKABLE bool set_preference(const QString& key, const QVariant& value);
-  /// GUI command; scan up to 100 images in the chosen local folder on the existing
+  /// GUI command; scan media in the chosen local folder on the existing
   /// file worker. Results apply only while the same folder is selected.
   Q_INVOKABLE void set_background_folder(const QString& url);
   Q_INVOKABLE void select_game_root(const QString& path);

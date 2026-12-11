@@ -146,8 +146,7 @@ ProcessRequestBudget& process_request_budget() {
 
 QString partial_path(const HttpRequest& options) {
   if (!options.resume || options.method != "GET" || options.output_path.isEmpty() ||
-      options.sha1.size() != 40 || options.expected_size < 0 ||
-      options.expected_size > options.maximum_bytes || !options.expected_range.isEmpty() ||
+      options.sha1.size() != 40 || options.expected_size < 0 || !options.expected_range.isEmpty() ||
       options.headers.contains("Range"))
     return {};
   for (const auto c : options.sha1.toLower())
@@ -199,8 +198,7 @@ quint64 HttpClient::request(const HttpRequest& options) {
       range_disabled_until_.value(options.url) <= QDateTime::currentMSecsSinceEpoch() &&
       (!partial.exists() || partial.size() == 0) && options.method == "GET" &&
       !options.output_path.isEmpty() && !options.sha1.isEmpty() &&
-      options.expected_size >= 8 * 1024 * 1024 && options.expected_size <= options.maximum_bytes &&
-      !options.headers.contains("Range")) {
+      options.expected_size >= 8 * 1024 * 1024 && !options.headers.contains("Range")) {
     pending_.insert(id, nullptr);
     QTimer::singleShot(0, this, [this, id, options] {
       if (pending_.contains(id)) ranged_request(id, options);
@@ -460,12 +458,13 @@ void HttpClient::start_request(quint64 id, const HttpRequest& options) {
         }
       }
     }
-    *size += bytes.size();
-    if (*size > options.maximum_bytes) {
+    if (!options.output_path.isEmpty() && options.expected_size >= 0 &&
+        bytes.size() > options.expected_size - *size) {
       *discard = true;
-      abort_with_error(QCoreApplication::translate("Bugg", "响应超过大小限制"));
+      abort_with_error(QCoreApplication::translate("Bugg", "文件大小校验失败"));
       return;
     }
+    *size += bytes.size();
     if (hash) hash->addData(bytes);
     if (options.output_path.isEmpty())
       body->append(bytes);
@@ -570,7 +569,7 @@ void HttpClient::start_request(quint64 id, const HttpRequest& options) {
               if (name.startsWith("x-bugg-") || name.startsWith("x-mirror-") || name == "x-cache" ||
                   name == "via")
                 observed[QString::fromLatin1(name)] =
-                    redact_diagnostic(QString::fromLatin1(pair.second.left(256)));
+                    redact_diagnostic(QString::fromLatin1(pair.second));
             }
             record_diagnostic(
                 "http.finish",
@@ -668,7 +667,6 @@ void HttpClient::ranged_request(quint64 id, const HttpRequest& options) {
     part.minimum_bytes_per_second = 0;
     part.sha1.clear();
     part.expected_size = last - first + 1;
-    part.maximum_bytes = part.expected_size + 1;
     part.output_path = group->directory.filePath(QString::number(index));
     part.headers["Range"] = "bytes=" + QByteArray::number(first) + '-' + QByteArray::number(last);
     part.headers["Accept-Encoding"] = "identity";

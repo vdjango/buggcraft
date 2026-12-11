@@ -15,15 +15,12 @@
 
 namespace bugg {
 namespace {
-constexpr qsizetype kMaxBytes = 8 * 1024 * 1024;
-constexpr qsizetype kMaxRecords = 64;
-
 QVector<CatalogCache::Record> read_cache(const QString& path) {
   QFile file(path);
-  if (!file.open(QIODevice::ReadOnly) || file.size() > kMaxBytes) return {};
+  if (!file.open(QIODevice::ReadOnly)) return {};
   const auto object = QJsonDocument::fromJson(file.readAll()).object();
   const auto records = object.value("records").toArray();
-  if (object.value("version").toInt() != 1 || records.size() > kMaxRecords) return {};
+  if (object.value("version").toInt() != 1) return {};
   QVector<CatalogCache::Record> result;
   for (const auto& value : records) {
     const auto item = value.toObject();
@@ -32,14 +29,12 @@ QVector<CatalogCache::Record> read_cache(const QString& path) {
     catalog.source = item.value("source").toString();
     catalog.preferred = item.value("preferred").toString();
     const auto key = item.value("key").toString();
-    if (key.isEmpty() || key.size() > 1024 || entries.size() > 10000 ||
-        !supported_download_sources().contains(catalog.source))
-      continue;
+    if (key.isEmpty() || !supported_download_sources().contains(catalog.source)) continue;
     bool valid = true;
     for (const auto& entry_value : entries) {
       const auto entry = entry_value.toObject();
       const auto id = entry.value("id").toString();
-      if (id.isEmpty() || id.size() > 256) {
+      if (id.isEmpty()) {
         valid = false;
         break;
       }
@@ -72,7 +67,7 @@ bool write_cache(const QString& path, const QVector<CatalogCache::Record>& recor
   }
   const auto body = QJsonDocument(QJsonObject{{"version", 1}, {"records", values}})
                         .toJson(QJsonDocument::Compact);
-  if (body.size() > kMaxBytes || !QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+  if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
   QSaveFile file(path);
   return file.open(QIODevice::WriteOnly) && file.write(body) == body.size() && file.commit();
 }
@@ -87,7 +82,7 @@ CatalogCache::CatalogCache(QString path, QObject* parent)
     const auto stored = watcher->result();
     watcher->deleteLater();
     for (const auto& record : stored)
-      if (!lookup(record.key) && records_.size() < kMaxRecords) records_.append(record);
+      if (!lookup(record.key)) records_.append(record);
     ready_ = true;
     emit loaded();
     if (revision_) save();
@@ -114,7 +109,6 @@ void CatalogCache::store(const QString& key, const CatalogResult& result) {
                                 [&key](const auto& record) { return record.key == key; }),
                  records_.end());
   records_.prepend({key, result});
-  if (records_.size() > kMaxRecords) records_.resize(kMaxRecords);
   ++revision_;
   save();
 }

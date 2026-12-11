@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-set(BUGG_BUILD_VERSION "2.0.4-alpha.7" CACHE STRING "Application version for this build")
+set(BUGG_BUILD_VERSION "2.0.4-alpha.8" CACHE STRING "Application version for this build")
 if(NOT BUGG_BUILD_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta|rc|dev)\\.[0-9]+)?$")
     message(FATAL_ERROR "BUGG_BUILD_VERSION must be a numeric version or supported prerelease")
 endif()
@@ -251,7 +251,7 @@ if(BUILD_TESTING)
         add_test(NAME packaged_multiplayer COMMAND runtime_test
             complete_single_file_worker_uses_existing_rpc_and_shutdown
             packaged_world_probe_keeps_large_status_out_of_control_requests
-            packaged_bridge_rejects_oversize_and_full_queue_without_breaking_rpc
+            packaged_bridge_preserves_queued_requests_and_rpc_frame_limit
             open_world_probe_accepts_loader_display_names
             create_with_closed_world_restores_form_state
             native_bridge_prioritizes_only_unsent_background_requests

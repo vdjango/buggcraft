@@ -518,7 +518,7 @@ class CatalogTest : public QObject {
     QVERIFY(!broken.lookup(CatalogCache::key({"BMCLAPI"}, query)));
   }
 
-  void http_cancel_and_bounds() {
+  void http_cancel_and_complete_large_response() {
     QTcpServer server;
     QVERIFY(server.listen(QHostAddress::LocalHost));
     HttpClient http;
@@ -539,8 +539,8 @@ class CatalogTest : public QObject {
     });
     http.get(QUrl(QString("http://127.0.0.1:%1/catalog").arg(server.serverPort())));
     QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 3000);
-    QVERIFY(completed[0][1].toByteArray().isEmpty());
-    QVERIFY(!completed[0][2].toString().isEmpty());
+    QCOMPARE(completed[0][1].toByteArray(), QByteArray(9000000, 'x'));
+    QVERIFY2(completed[0][2].toString().isEmpty(), qPrintable(completed[0][2].toString()));
   }
 
   void http_timeouts_and_real_cancellation() {

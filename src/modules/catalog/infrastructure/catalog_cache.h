@@ -22,7 +22,7 @@ class CatalogCache final : public QObject {
   bool ready() const { return ready_; }
   /// 同步纯内存查找；无记录返回 nullopt，成功空列表也是有效记录。
   std::optional<CatalogResult> lookup(const QString& key) const;
-  /// 仅保存成功结果；最多 64 项，后台原子写，快速更新合并为最新快照。
+  /// 仅保存成功结果；后台原子写，快速更新合并为最新快照。
   void store(const QString& key, const CatalogResult& result);
   /// 来源排序也参与身份，避免切源后误用其他策略的目录。
   static QString key(const QStringList& order, const CatalogQuery& query,

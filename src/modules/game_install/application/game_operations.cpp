@@ -120,27 +120,30 @@ QJsonObject GameOperations::base_version(const QString& version) {
       QCoreApplication::translate("Bugg", "找不到所选 Minecraft 版本").toStdString());
 }
 QJsonObject GameOperations::load_version(const QString& id, bool allow_download) {
-  check_cancelled(cancelled_);
-  if (resolving_.contains(id) || resolving_.size() > 16)
-    throw std::runtime_error(
-        QCoreApplication::translate("Bugg", "版本继承出现循环或层数过多").toStdString());
-  resolving_.insert(id);
-  const auto path = safe_path(root_, "versions/" + id + '/' + id + ".json");
-  try {
+  QSet<QString> visited;
+  QList<QJsonObject> chain;
+  auto current = id;
+  do {
+    check_cancelled(cancelled_);
+    if (visited.contains(current))
+      throw std::runtime_error(
+          QCoreApplication::translate("Bugg", "版本继承出现循环").toStdString());
+    visited.insert(current);
+    const auto path = safe_path(root_, "versions/" + current + '/' + current + ".json");
     if (!allow_download && !QFileInfo::exists(path))
       throw std::runtime_error("Missing local parent profile");
-    auto data = QFileInfo::exists(path) ? read_json(path) : base_version(id);
-    const auto parent = data["inheritsFrom"].toString();
-    if (!parent.isEmpty() &&
-        (allow_download ||
-         QFileInfo::exists(safe_path(root_, "versions/" + parent + '/' + parent + ".json"))))
-      data = merge_metadata(load_version(parent, allow_download), data);
-    resolving_.remove(id);
-    return data;
-  } catch (...) {
-    resolving_.remove(id);
-    throw;
+    chain.append(QFileInfo::exists(path) ? read_json(path) : base_version(current));
+    current = chain.last()["inheritsFrom"].toString();
+    if (!current.isEmpty() && !allow_download &&
+        !QFileInfo::exists(safe_path(root_, "versions/" + current + '/' + current + ".json")))
+      break;
+  } while (!current.isEmpty());
+  auto data = chain.takeLast();
+  while (!chain.isEmpty()) {
+    check_cancelled(cancelled_);
+    data = merge_metadata(data, chain.takeLast());
   }
+  return data;
 }
 QList<GameResource> GameOperations::library_resources(const QJsonArray& libraries) {
   QList<GameResource> resources;
@@ -609,7 +612,7 @@ LaunchCommand GameOperations::prepare(const QString& instance_id, int memory_mb,
   const auto cache_path = safe_path(portable_cache_root(portable_), "java-requirements-v2.json");
   QJsonObject cache;
   QFile cache_file(cache_path);
-  if (cache_file.open(QIODevice::ReadOnly) && cache_file.size() < 8 * 1024 * 1024)
+  if (cache_file.open(QIODevice::ReadOnly))
     cache = QJsonDocument::fromJson(cache_file.readAll()).object();
   cache_file.close();
   int required_java = metadata["javaVersion"].toObject()["majorVersion"].toInt(8);

@@ -157,7 +157,6 @@ int main(int argc, char** argv) {
       request.url = url;
       request.sha1 = sha1;
       request.expected_size = expected_size;
-      request.maximum_bytes = expected_size + 1;
       request.total_ms = qBound(1000, row["limit_seconds"].toInt(180) * 1000, 900000);
       request.output_path = args[3] + '/' + name;
       request.range_connections = qBound(1, row["connections"].toInt(3), 64);

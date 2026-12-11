@@ -1,5 +1,6 @@
 #include <algorithm>
-#include <functional>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -24,20 +25,34 @@ bool client_side(const Json& value) {
 }
 std::optional<bool> matches(const std::string& version, const Json& expression,
                             const std::string& dialect) {
-  if (expression.is_array()) {
-    if (expression.empty() || expression.size() > 128) return {};
-    bool unknown = false;
-    for (const auto& item : expression) {
-      auto result = matches(version, item, dialect);
-      if (result && *result) return true;
-      unknown |= !result.has_value();
+  std::vector<const Json*> pending{&expression};
+  bool unknown = false;
+  while (!pending.empty()) {
+    const auto* current = pending.back();
+    pending.pop_back();
+    if (current->is_array()) {
+      if (current->empty()) {
+        unknown = true;
+        continue;
+      }
+      for (const auto& item : *current) pending.push_back(&item);
+      continue;
     }
-    return unknown ? std::nullopt : std::optional(false);
+    if (!current->is_null() && !current->is_string()) {
+      unknown = true;
+      continue;
+    }
+    if (version.empty()) {
+      unknown = true;
+      continue;
+    }
+    const auto text = current->is_null() ? std::string{} : current->get<std::string>();
+    const auto result =
+        dialect == "fabric" ? matches_fabric(version, text) : matches_maven(version, text);
+    if (result && *result) return true;
+    unknown |= !result.has_value();
   }
-  if (!expression.is_null() && !expression.is_string()) return {};
-  if (version.empty()) return {};
-  const auto text = expression.is_null() ? std::string{} : expression.get<std::string>();
-  return dialect == "fabric" ? matches_fabric(version, text) : matches_maven(version, text);
+  return unknown ? std::nullopt : std::optional(false);
 }
 Json issue(std::string code, const std::string& artifact, std::string mod = {},
            std::string target = {}, Json required = nullptr, std::string severity = "error",
@@ -398,7 +413,6 @@ Json check(const Json& input) {
   static const auto built_in = Json::parse(kBuggRuntimeRules).at("rules");
   auto rules = built_in;
   for (const auto& rule : input.value("runtime_rules", Json::array())) rules.push_back(rule);
-  if (rules.size() > 256) throw std::invalid_argument("runtime_rule_budget");
   for (const auto& rule : rules) {
     bool applies = true;
     for (auto item = rule.at("environment").begin(); item != rule.at("environment").end(); ++item)
@@ -423,22 +437,25 @@ Json check(const Json& input) {
 }
 }  // namespace
 std::string check_json(std::string_view input) { return check(Json::parse(input)).dump(); }
-std::string solve_json(std::string_view raw) {
+std::string solve_json(std::string_view raw, const std::function<void()>& check_cancelled) {
   auto input = Json::parse(raw);
   const auto initial = input.at("artifacts");
   const auto candidates = input.value("candidates", Json::array());
-  if (candidates.size() > 128) throw std::invalid_argument("candidate_budget");
+  input.erase("candidates");
   std::set<std::string> seen;
   Json best;
-  std::size_t steps = 0, best_cost = 129;
-  std::function<void(const Json&, std::size_t)> search = [&](const Json& artifacts,
-                                                             std::size_t depth) {
-    if (++steps > 4096 || depth > 32) return;
+  std::size_t steps = 0, best_cost = std::numeric_limits<std::size_t>::max();
+  std::vector<Json> pending{initial};
+  while (!pending.empty()) {
+    if (check_cancelled) check_cancelled();
+    auto artifacts = std::move(pending.back());
+    pending.pop_back();
+    ++steps;
     std::vector<std::string> ids;
     for (const auto& artifact : artifacts) ids.push_back(artifact.at("sha256"));
     std::sort(ids.begin(), ids.end());
     auto key = Json(ids).dump();
-    if (!seen.insert(key).second) return;
+    if (!seen.insert(key).second) continue;
     auto state = input;
     state["artifacts"] = artifacts;
     auto checked = check(state);
@@ -455,13 +472,14 @@ std::string solve_json(std::string_view raw) {
         best_cost = cost;
         best = artifacts;
       }
-      return;
+      continue;
     }
     const auto& issues = checked.at("issues");
     auto failure = std::find_if(issues.begin(), issues.end(),
                                 [](const Json& i) { return i.at("severity") == "error"; });
-    if (failure == issues.end()) return;  // unknown metadata is not a solved plan
-    for (const auto& candidate : candidates) {
+    if (failure == issues.end()) continue;  // unknown metadata is not a solved plan
+    for (auto it = candidates.rbegin(); it != candidates.rend(); ++it) {
+      const auto& candidate = *it;
       const auto digest = candidate.at("sha256").get<std::string>();
       if (std::find(ids.begin(), ids.end(), digest) != ids.end()) continue;
       const auto replace = candidate.value("replaces", "");
@@ -480,30 +498,26 @@ std::string solve_json(std::string_view raw) {
       }
       if (forbidden) continue;
       next.push_back(candidate);
-      search(next, depth + 1);
+      pending.push_back(std::move(next));
     }
-  };
-  search(initial, 0);
-  return Json{
-      {"schema", "bugg-dependency-solution-v1"},
-      {"state", best.is_null() ? (steps > 4096 ? "budget_exhausted" : "no_verified_solution")
-                               : "resolved_declared"},
-      {"artifacts", best.is_null() ? initial : best},
-      {"steps", steps},
-      {"runtime_verified", false}}
+  }
+  return Json{{"schema", "bugg-dependency-solution-v1"},
+              {"state", best.is_null() ? "no_verified_solution" : "resolved_declared"},
+              {"artifacts", best.is_null() ? initial : best},
+              {"steps", steps},
+              {"runtime_verified", false}}
       .dump();
 }
 std::string select_java_json(std::string_view raw) {
   auto input = Json::parse(raw);
   const auto minimum = input.value("minimum_java", 8);
   const auto candidates = input.at("candidates");
-  if (!candidates.is_array() || candidates.size() > 64 || minimum < 1 || minimum > 99)
-    throw std::invalid_argument("java_candidate_budget");
+  if (!candidates.is_array() || minimum < 1) throw std::invalid_argument("invalid_java_candidates");
   Json last = Json::array();
   for (const auto& value : candidates) {
     if (!value.is_number_integer()) throw std::invalid_argument("invalid_java_candidate");
-    const auto major = value.get<int>();
-    if (major < minimum || major > 99) continue;
+    const auto major = value.get<std::int64_t>();
+    if (major < minimum) continue;
     input["environment"]["java"] = std::to_string(major);
     const auto checked = Json::parse(check_json(input.dump()));
     last = Json::array();

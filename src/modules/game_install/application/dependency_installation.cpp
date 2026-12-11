@@ -15,11 +15,11 @@
 
 namespace bugg {
 namespace {
-QJsonObject evaluate(const QJsonObject& input, bool solve = false) {
+QJsonObject evaluate(const QJsonObject& input, const Cancellation& cancelled = {}) {
   const auto raw = QJsonDocument(input).toJson(QJsonDocument::Compact).toStdString();
-  return QJsonDocument::fromJson(QByteArray::fromStdString(solve ? dependency::solve_json(raw)
-                                                                 : dependency::check_json(raw)))
-      .object();
+  const auto result = cancelled ? dependency::solve_json(raw, [&] { check_cancelled(cancelled); })
+                                : dependency::check_json(raw);
+  return QJsonDocument::fromJson(QByteArray::fromStdString(result)).object();
 }
 QString combination_fingerprint(const QJsonObject& input, const QJsonObject& checked) {
   QJsonArray files;
@@ -240,7 +240,8 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
   QString repair_error;
   struct Search {
     QString publisher, project, pinned, replaces;
-    int depth;
+    qint64 offset = 0;
+    bool try_pinned = true;
   };
   QList<Search> searches;
   QMap<QString, QString> project_artifacts;
@@ -252,10 +253,9 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
     const auto digest = artifact["sha256"].toString();
     if (!project.isEmpty()) project_artifacts[publisher + "/" + project] = digest;
     if (affected.contains(digest) && !publisher.isEmpty() && !project.isEmpty())
-      searches.append({publisher, project, {}, digest, 0});
+      searches.append({publisher, project, {}, digest});
   }
-  const auto discover = [&](const QJsonObject& record, int depth) {
-    if (depth >= 8) return;
+  const auto discover = [&](const QJsonObject& record) {
     for (const auto& value : record["publisherDependencies"].toArray()) {
       const auto dep = value.toObject();
       if (dep["type"] != "required") continue;
@@ -264,10 +264,10 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
       const auto pinned = dep["versionId"].toString();
       if (project.isEmpty() && pinned.isEmpty()) continue;
       const auto replaces = project_artifacts.value(publisher + "/" + project);
-      searches.append({publisher, project, pinned, replaces, depth + 1});
+      searches.append({publisher, project, pinned, replaces});
     }
   };
-  for (const auto& record : known) discover(record, 0);
+  for (const auto& record : known) discover(record);
   QStringList targets;
   for (const auto& value : issues) {
     const auto issue = value.toObject();
@@ -279,7 +279,7 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
     try {
       const auto bindings =
           dependency_request_({{"operation", "bindings"},
-                               {"targets", targets.mid(0, 32)},
+                               {"targets", targets},
                                {"gameVersion", environment["minecraft"].toString()},
                                {"loader", environment["loader"].toString()}},
                               cancelled_)
@@ -295,8 +295,7 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
         searches.append({provider == "modrinth" ? QString("Modrinth") : QString("CurseForge"),
                          binding.value("project_id").toString(),
                          {},
-                         {},
-                         0});
+                         {}});
       }
     } catch (const std::exception& error) {
       check_cancelled(cancelled_);
@@ -304,14 +303,17 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
     }
   }
   QSet<QString> searched, downloaded;
-  QElapsedTimer deadline;
-  deadline.start();
-  while (!searches.isEmpty() && candidates.size() < 64 && searched.size() < 64 &&
-         deadline.elapsed() < 120000) {
-    const auto search = searches.takeFirst();
+  QJsonObject solution;
+  input["allow_locked_changes"] = !automatic;
+  while (!searches.isEmpty()) {
+    check_cancelled(cancelled_);
+    auto search = searches.takeFirst();
     const auto search_key = search.publisher + "/" + search.project + "/" + search.pinned;
-    if (searched.contains(search_key)) continue;
-    searched.insert(search_key);
+    if (search.try_pinned) {
+      if (searched.contains(search_key)) continue;
+      searched.insert(search_key);
+    }
+    if (automatic && !search.replaces.isEmpty()) continue;
     QVariantMap query{{"operation", "versions"},
                       {"kind", "mod"},
                       {"publisher", search.publisher},
@@ -321,19 +323,28 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
                       {"loaderVersion", environment["loader_version"].toString()}};
     QVariantList versions;
     try {
-      if (!search.pinned.isEmpty()) versions.append(QVariantMap{{"id", search.pinned}});
-      if (!search.project.isEmpty()) {
-        const auto listed = dependency_request_(query, cancelled_).value("versions").toList();
-        for (const auto& version : listed.mid(0, 8))
+      if (search.try_pinned && !search.pinned.isEmpty()) {
+        versions.append(QVariantMap{{"id", search.pinned}});
+        search.try_pinned = false;
+        if (!search.project.isEmpty()) searches.append(search);
+      } else if (!search.project.isEmpty()) {
+        query["offset"] = search.offset;
+        const auto listed = dependency_request_(query, cancelled_);
+        for (const auto& version : listed.value("versions").toList())
           if (version.toMap().value("id").toString() != search.pinned) versions.append(version);
+        if (listed.value("hasMore").toBool()) {
+          search.offset += 20;
+          search.try_pinned = false;
+          searches.append(search);
+        }
       }
     } catch (const std::exception& error) {
       check_cancelled(cancelled_);
       repair_error = QString::fromUtf8(error.what());
     }
+    const auto previous_count = candidates.size();
     for (const auto& version : versions) {
       check_cancelled(cancelled_);
-      if (candidates.size() >= 64 || deadline.elapsed() >= 120000) break;
       try {
         auto candidate_query = query;
         candidate_query["operation"] = "artifact";
@@ -368,28 +379,24 @@ QJsonObject GameOperations::check_dependencies(const QString& directory, const Q
         if (!candidate_records.contains(digest)) candidates.append(candidate);
         candidate_records[digest] = selected;
         candidate_paths[digest] = path;
-        discover(selected, search.depth);
+        discover(selected);
       } catch (const std::exception& error) {
         check_cancelled(cancelled_);
         repair_error = QString::fromUtf8(error.what());
       }
     }
+    if (candidates.size() != previous_count) {
+      input["candidates"] = candidates;
+      solution = evaluate(input, cancelled_);
+      if (solution["state"] == "resolved_declared") break;
+    }
   }
-  input["candidates"] = candidates;
-  input["allow_locked_changes"] = !automatic;
-  if (automatic) {
-    QJsonArray additions;
-    for (const auto& value : candidates)
-      if (value.toObject()["replaces"].toString().isEmpty()) additions.append(value);
-    input["candidates"] = additions;
-  }
-  const auto solution = evaluate(input, true);
   if (solution["state"] != "resolved_declared") {
     decision["canRepair"] = false;
     decision["repairError"] =
         QCoreApplication::translate(
             "Bugg", "暂未找到可完整核验的组合。已保留原文件，可继续保留原版本或取消。") +
-        repair_error.left(200);
+        repair_error;
     throw DependencyDecision(decision);
   }
   QJsonArray changed;

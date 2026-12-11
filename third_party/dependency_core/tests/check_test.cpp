@@ -238,5 +238,22 @@ versionRange="[1,)"
     rejected = true;
   }
   require(rejected, "Unknown dependency types still fail");
+  Json chain{{"environment", input["environment"]},
+             {"artifacts", Json::array()},
+             {"candidates", Json::array()}};
+  for (int i = 0; i <= 130; ++i) {
+    const auto name = "mod_" + std::to_string(i);
+    const auto next = "mod_" + std::to_string(i + 1);
+    auto jar = artifact('0', name.c_str(), "1",
+                        i < 130 ? Json::array({dependency(next.c_str(), "[1]")}) : Json::array());
+    auto digest = std::to_string(i);
+    digest.insert(0, 64 - digest.size(), '0');
+    jar["sha256"] = digest;
+    jar["facts"]["artifact_sha256"] = digest;
+    chain[i == 0 ? "artifacts" : "candidates"].push_back(jar);
+  }
+  const auto chain_result = Json::parse(bugg::dependency::solve_json(chain.dump()));
+  require(chain_result["state"] == "resolved_declared" && chain_result["artifacts"].size() == 131,
+          "all candidates in a long dependency chain are resolved");
   std::cout << "PASS global intersection, locks, optional/conflicts, native TOML\n";
 }

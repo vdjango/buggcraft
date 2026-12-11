@@ -83,13 +83,13 @@ LauncherUpdateService::LauncherUpdateService(HttpClient* http, QString cache, QO
                   R"(^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc|dev)\.[0-9]+)?$)");
               if (!release_version.match(version).hasMatch() || version == BUGG_VERSION ||
                   QVersionNumber::fromString(version) < QVersionNumber::fromString(BUGG_VERSION) ||
-                  !trusted_asset(url, endpoint_) || size <= 0 || size > 1500000000 ||
-                  hash.size() != 64 || QByteArray::fromHex(hash).toHex() != hash) {
+                  !trusted_asset(url, endpoint_) || size <= 0 || hash.size() != 64 ||
+                  QByteArray::fromHex(hash).toHex() != hash) {
                 state_ = {{"state", "error"}, {"error", tr("更新包信息无效，请稍后重试")}};
               } else {
                 release_ = {{"version", version},
                             {"asset", asset.toVariantMap()},
-                            {"notes", data["notes"].toString().left(12000)}};
+                            {"notes", data["notes"].toString()}};
                 state_ = {{"state", "available"},
                           {"automaticPackage", url.path().endsWith(".zip", Qt::CaseInsensitive)}};
                 emit update_available(version);
@@ -150,7 +150,6 @@ void LauncherUpdateService::check() {
   url.setQuery(query);
   HttpRequest request;
   request.url = url;
-  request.maximum_bytes = 256 * 1024;
   request.headers["Cache-Control"] = "no-cache";
   request.blocked_redirect_hosts = {url.host()};
   request_ = http_->request(request);
@@ -247,7 +246,7 @@ void LauncherUpdateService::download() {
                     QFileInfo(executable).fileName() == executable &&
                     executable.endsWith(".exe", Qt::CaseInsensitive);
 #endif
-          if ((!files.contains(executable) && !renamed) || files.size() > 20000)
+          if (!files.contains(executable) && !renamed)
             update_failure(QObject::tr("更新包缺少启动程序"));
           const auto stage = folder + "/payload";
           archive_extract(archive, stage, prefix, {}, cancelled, true);
@@ -314,7 +313,7 @@ void LauncherUpdateService::cleanup_legacy_entries(const QString& root, const QS
     const QDir updates(QDir(cache).filePath("updates"));
     static const QRegularExpression digest_directory("^[0-9a-f]{64}$");
     const auto folders = updates.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
-    for (const auto& folder : folders.mid(0, 32)) {
+    for (const auto& folder : folders) {
       if (cancelled->load()) return;
       if (folder.isSymLink() || !digest_directory.match(folder.fileName()).hasMatch()) continue;
       const QDir directory(folder.absoluteFilePath());
@@ -330,7 +329,7 @@ void LauncherUpdateService::cleanup_legacy_entries(const QString& root, const QS
     for (const auto& name : aliases) {
       const auto alias = safe_path(root, name);
       const auto size = QFileInfo(alias).size();
-      if (size <= 0 || size > 128 * 1024 * 1024) continue;
+      if (size <= 0) continue;
       const auto digest = file_digest(alias, "sha256", cancelled);
       for (const auto& original : originals) {
         if (QFileInfo(original).size() == size &&

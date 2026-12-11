@@ -72,7 +72,7 @@ QString archive_name(Archive& archive, mz_uint index) {
 }  // namespace
 QString portable_cache_root(const QString& portable) {
   QFile locator(QDir(portable).filePath("bugg-portable.json"));
-  if (locator.open(QIODevice::ReadOnly) && locator.size() <= 16384) {
+  if (locator.open(QIODevice::ReadOnly)) {
     const auto value = QJsonDocument::fromJson(locator.readAll()).object()["cache"].toString();
     if (!value.isEmpty()) return QDir::cleanPath(QDir(portable).absoluteFilePath(value));
   }
@@ -290,7 +290,7 @@ int archive_java_version(const QString& path, const Cancellation& cancelled) {
         header[3] != 0xbe)
       continue;
     const int major = (int(header[6]) << 8) | header[7];
-    if (major >= 45 && major <= 100) required = qMax(required, major - 44);
+    if (major >= 45) required = qMax(required, major - 44);
   }
   return required;
 }

@@ -722,7 +722,7 @@ QVariantMap GameOperations::shader_feedback_context(const QString& id) {
       descriptor.value("loaderVersion").toString() != target["loader_version"].toString())
     return {};
   const auto files = receipt["files"].toArray();
-  if (files.isEmpty() || files.size() > 65) return {};
+  if (files.isEmpty()) return {};
   auto sha1_target = target;
   sha1_target.remove("core_sha256");
   QJsonArray dependencies;

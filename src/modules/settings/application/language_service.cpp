@@ -73,7 +73,7 @@ void apply_game_options(const QString& root, const QString& instance_id,
   QFile existing(path);
   QByteArray original;
   if (existing.exists()) {
-    if (!existing.open(QIODevice::ReadOnly) || existing.size() > 4 * 1024 * 1024)
+    if (!existing.open(QIODevice::ReadOnly))
       throw std::runtime_error(
           QCoreApplication::translate("Bugg", "无法读取游戏选项").toStdString());
     original = existing.readAll();
@@ -179,7 +179,7 @@ bool LanguageService::set_code(const QString& code) {
     try {
       const auto digest = pack["sha256"].toString().toLatin1();
       const auto size = pack["size"].toInteger();
-      if (size <= 0 || size > 256 * 1024 || digest.size() != 64)
+      if (size <= 0 || digest.size() != 64)
         throw std::runtime_error("Invalid built-in language manifest");
       const auto path = safe_path(cache, "languages/" + QString::fromLatin1(digest) + ".qm");
       ResourceClient resources({"官方"}, cancelled, [](double, const QString&) {});

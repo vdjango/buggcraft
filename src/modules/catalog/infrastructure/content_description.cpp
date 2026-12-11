@@ -16,15 +16,14 @@ QVariantList content_description(const QString& body, bool markdown, const QUrl&
   font.setPixelSize(14);
   document.setDefaultFont(font);
   document.setBaseUrl(base);
-  const auto source = body.left(256 * 1024);
   QMap<QString, QString> image_links;
   if (markdown) {
     // Qt 6.8 drops the anchor of Markdown linked images. Recover just that
     // metadata before the existing document parser handles the actual article.
     static const QRegularExpression linked_image(
         R"(\[!\[[^\]\n]*\]\((https?://[^\s)]+)\)\]\((https?://[^\s)]+)\))");
-    auto matches = linked_image.globalMatch(source);
-    while (matches.hasNext() && image_links.size() < 32) {
+    auto matches = linked_image.globalMatch(body);
+    while (matches.hasNext()) {
       const auto match = matches.next();
       image_links[match.captured(1)] = match.captured(2);
     }
@@ -32,12 +31,12 @@ QVariantList content_description(const QString& body, bool markdown, const QUrl&
   // Modrinth also publishes HTML descriptions in its Markdown field. Qt 6.8's
   // Markdown importer loses nested HTML containers; use its HTML importer for
   // those documents rather than returning an empty or incomplete description.
-  if (!markdown || Qt::mightBeRichText(source))
-    document.setHtml(source);
+  if (!markdown || Qt::mightBeRichText(body))
+    document.setHtml(body);
   else
-    document.setMarkdown(source);
+    document.setMarkdown(body);
   QVariantList result;
-  int start = 0, images = 0;
+  int start = 0;
   const auto append_text = [&](int end) {
     if (end <= start) return;
     QTextCursor cursor(&document);
@@ -53,7 +52,7 @@ QVariantList content_description(const QString& body, bool markdown, const QUrl&
       append_text(fragment.position());
       const auto format = fragment.charFormat().toImageFormat();
       const auto url = base.resolved(QUrl(format.name()));
-      if (images < 32 && (url.scheme() == "https" || url.scheme() == "http")) {
+      if (url.scheme() == "https" || url.scheme() == "http") {
         QVariantMap picture{{"image", url.toString()}};
         if (format.width() > 0) picture["width"] = format.width();
         if (format.height() > 0) picture["height"] = format.height();
@@ -68,7 +67,6 @@ QVariantList content_description(const QString& body, bool markdown, const QUrl&
         if (!href.isEmpty() && (link.scheme() == "https" || link.scheme() == "http"))
           picture["link"] = link.toString();
         result.append(picture);
-        ++images;
       }
       start = fragment.position() + fragment.length();
     }

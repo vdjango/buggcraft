@@ -44,7 +44,7 @@ std::string fabric_json(const std::string& bytes) {
 std::string id(const Json& value) {
   if (!value.is_string()) throw std::invalid_argument("missing_mod_id");
   auto result = value.get<std::string>();
-  if (result.empty() || result.size() > 256) throw std::invalid_argument("invalid_mod_id");
+  if (result.empty()) throw std::invalid_argument("invalid_mod_id");
   return result;
 }
 Json dependency(std::string target, std::string relation, Json range, Json side, Json ordering,

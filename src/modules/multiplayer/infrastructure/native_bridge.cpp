@@ -12,10 +12,10 @@ NativeBridge::NativeBridge(QString executable, QObject* parent, const QString& d
   if (!diagnostic_root.isEmpty()) relocate_diagnostics(diagnostic_root);
   process_.setProcessChannelMode(QProcess::SeparateChannels);
   connect(&process_, &QProcess::readyReadStandardOutput, this, &NativeBridge::receive);
-  // Drain and redact bounded diagnostics; never retain raw unbounded stderr.
+  // Drain stderr and pass it through diagnostic redaction.
   connect(&process_, &QProcess::readyReadStandardError, this, [this] {
     const auto bytes = process_.readAllStandardError();
-    record_diagnostic("bridge.output", {{"message", QString::fromUtf8(bytes.first(12000))}});
+    record_diagnostic("bridge.output", {{"message", QString::fromUtf8(bytes)}});
   });
   connect(&process_, &QProcess::started, this, &NativeBridge::dispatch);
   connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
@@ -63,9 +63,6 @@ void NativeBridge::call(const QString& method, const QJsonObject& parameters, Re
   if (closing_) {
     reason = "closing";
     error = QCoreApplication::translate("Bugg", "联机服务正在关闭");
-  } else if (queue_.size() >= 32) {
-    reason = "queue_full";
-    error = QCoreApplication::translate("Bugg", "联机请求较多，请稍后重试");
   } else if (bytes.size() > 8192) {
     reason = "request_too_large";
     error = QCoreApplication::translate("Bugg", "联机请求内容超过限制，请提交日志反馈");
@@ -107,11 +104,6 @@ void NativeBridge::dispatch() {
 }
 void NativeBridge::receive() {
   input_ += process_.readAllStandardOutput();
-  if (input_.size() > 4 * 1024 * 1024) {
-    fail(QCoreApplication::translate("Bugg", "联机响应超过限制"));
-    process_.kill();
-    return;
-  }
   while (input_.contains('\n')) {
     const auto at = input_.indexOf('\n');
     const auto object = QJsonDocument::fromJson(input_.left(at)).object();

@@ -81,7 +81,6 @@ void ApplicationLifecycle::report_usage() {
   request.method = "POST";
   request.headers["Content-Type"] = "application/json";
   request.total_ms = 5000;
-  request.maximum_bytes = 1024;
   request.body =
       QJsonDocument(QJsonObject{{"visitor", runtime_->usage_identity()}, {"event", usage_event_}})
           .toJson(QJsonDocument::Compact);

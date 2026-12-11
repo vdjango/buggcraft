@@ -29,7 +29,7 @@ const QMap<QString, int> classes{
 const QMap<QString, int> loaders{{"forge", 1}, {"fabric", 4}, {"quilt", 5}, {"neoforge", 6}};
 QString identifier(const QVariant& value) {
   const auto id = value.toString();
-  static const QRegularExpression valid("\\A[A-Za-z0-9_-]{1,96}\\z");
+  static const QRegularExpression valid("\\A[A-Za-z0-9_-]+\\z");
   if (!valid.match(id).hasMatch()) fail(QCoreApplication::translate("Bugg", "内容标识无效"));
   return id;
 }
@@ -98,19 +98,26 @@ class ContentProvider {
     }
     if (operation == "bindings") {
       const auto targets = query.value("targets").toStringList();
-      if (!order_.contains("BUGG") || targets.isEmpty() || targets.size() > 32)
-        return {{"items", QVariantList{}}};
+      if (!order_.contains("BUGG")) return {{"items", QVariantList{}}};
+      QVariantList items;
+      bool truncated = false;
       HttpRequest request;
       request.url = source_url("BUGG", "/v1/catalog/dependency-bindings", endpoints_.bugg_base);
       QUrlQuery params;
-      params.addQueryItem("targets", targets.join(','));
       params.addQueryItem("game", query.value("gameVersion").toString());
       params.addQueryItem("loader", query.value("loader").toString());
-      request.url.setQuery(params);
       request.total_ms = 5000;
-      const auto result = QJsonDocument::fromJson(exchange(request)).object();
-      if (result["schema"] != "bugg-dependency-bindings-v1") fail("Invalid dependency bindings");
-      return result.toVariantMap();
+      for (qsizetype offset = 0; offset < targets.size(); offset += 32) {
+        auto page = params;
+        page.addQueryItem("targets", targets.mid(offset, 32).join(','));
+        request.url.setQuery(page);
+        const auto result = QJsonDocument::fromJson(exchange(request)).object();
+        if (result["schema"] != "bugg-dependency-bindings-v1") fail("Invalid dependency bindings");
+        items.append(result["items"].toArray().toVariantList());
+        truncated |= result["truncated"].toBool();
+      }
+      return {
+          {"schema", "bugg-dependency-bindings-v1"}, {"items", items}, {"truncated", truncated}};
     }
     if (operation == "translations") return translations(query);
     if (operation == "categories") return categories(publisher, kind);
@@ -154,7 +161,6 @@ class ContentProvider {
       auto version = one_version(publisher, kind, project_id, version_id);
       QVariantList plan;
       QVariantList missing;
-      QSet<QString> resolving;
       QHash<QString, QString> chosen;
       QVariantMap support;
       auto target = query;
@@ -171,11 +177,11 @@ class ContentProvider {
                      {"loader", "fabric"},
                      {"runtimes", shader_manifest()["runtimes"].toArray().toVariantList()}};
         else if (query.value("autoDependencies", true).toBool())
-          support = shader_support(target, resolving, chosen, plan, missing);
+          support = shader_support(target, chosen, plan, missing);
         else
           support = {{"automaticDisabled", true}};
       }
-      resolve(target, publisher, kind, project_id, version, resolving, chosen, plan, missing);
+      resolve(target, publisher, kind, project_id, version, chosen, plan, missing);
       const bool verified_core = std::any_of(plan.begin(), plan.end(), [](const QVariant& value) {
         return value.toMap().value("verifiedCore").toBool();
       });
@@ -262,17 +268,41 @@ class ContentProvider {
     return document.object();
   }
   QVariantMap translations(const QVariantMap& query) {
+    const auto projects = query.value("items").toList();
+    QVariantMap translated;
+    bool pending = false;
+    bool ensure_error = false, ensured = false;
+    for (qsizetype offset = 0; offset < projects.size(); offset += 20) {
+      auto result = translations(query, projects.mid(offset, 20));
+      translated.insert(result.value("translations").toMap());
+      pending |= result.value("pending").toBool();
+      ensure_error |= result.value("ensureError").toBool();
+      ensured |= result.value("_ensured").toBool();
+      if (result.contains("_translationToken")) {
+        endpoints_.translation_token = result.value("_translationToken").toByteArray();
+        endpoints_.translation_token_expires = result.value("_translationExpires").toLongLong();
+      }
+    }
+    QVariantMap result{{"translations", translated}, {"pending", pending}};
+    if (ensure_error) result["ensureError"] = true;
+    if (ensured) {
+      result["_ensured"] = true;
+      result["_translationToken"] = endpoints_.translation_token;
+      result["_translationExpires"] = endpoints_.translation_token_expires;
+    }
+    return result;
+  }
+  QVariantMap translations(const QVariantMap& query, const QVariantList& projects) {
     QJsonArray items;
-    QHash<QString, QVariantMap> projects;
-    for (const auto& value : query.value("items").toList()) {
-      if (items.size() >= 20) break;
+    QHash<QString, QVariantMap> project_data;
+    for (const auto& value : projects) {
       const auto project = value.toMap();
       const auto id = identifier(project.value("id"));
       const auto fields = QJsonArray::fromVariantList(project.value("translationFields").toList());
-      if (fields.isEmpty() || projects.contains(id)) continue;
+      if (fields.isEmpty() || project_data.contains(id)) continue;
       const auto provider = project.value("publisher").toString().toLower();
       if (provider != "modrinth" && provider != "curseforge") continue;
-      projects[id] = project;
+      project_data[id] = project;
       items.append(QJsonObject{{"request_id", id},
                                {"resource", QJsonObject{{"provider", provider},
                                                         {"project_id", id},
@@ -342,7 +372,7 @@ class ContentProvider {
         if (name == "summary") values["description"] = text;
         if (name == "body")
           values["body"] = content_description(text, format != "html",
-                                               QUrl(projects[id].value("website").toString()));
+                                               QUrl(project_data[id].value("website").toString()));
       }
       if (accepted.size() != fields.size()) fail("Incomplete translation fields");
       if (!values.isEmpty()) translated[id] = values;
@@ -405,7 +435,6 @@ class ContentProvider {
       HttpRequest request;
       request.url = url;
       if (optional_search_) request.total_ms = 5000;
-      request.maximum_bytes = 8 * 1024 * 1024;
       request.headers["Accept"] = "application/json";
       if (publisher == "CurseForge" && route.actual == "官方")
         request.headers["x-api-key"] = endpoints_.curseforge_key;
@@ -492,7 +521,7 @@ class ContentProvider {
            item[publisher == "Modrinth" ? "gallery" : "screenshots"].toArray()) {
         const auto picture = value.toObject();
         const QUrl url(picture["url"].toString());
-        if (gallery.size() < 12 && url.scheme() == "https")
+        if (url.scheme() == "https")
           gallery.append(
               QVariantMap{{"image", url.toString()}, {"title", picture["title"].toString()}});
       }
@@ -547,7 +576,6 @@ class ContentProvider {
           {"optionOrder", !mr && branches.contains(item["id"].toInteger()) ? 0 : 1},
           {"slug", slug},
           {"parentId", mr ? QString{} : QString::number(item["parentCategoryId"].toInteger())}});
-      if (result.size() >= 256) break;
     }
     std::stable_sort(result.begin(), result.end(), [](const QVariant& left, const QVariant& right) {
       const auto a = left.toMap(), b = right.toMap();
@@ -564,10 +592,10 @@ class ContentProvider {
     return {{"categories", result}};
   }
   QVariantMap search(const QVariantMap& query, const QString& publisher, const QString& kind) {
-    const int offset = qBound(0, query.value("offset").toInt(), 10000);
+    const qint64 offset = qMax(qint64(0), query.value("offset").toLongLong());
     QUrlQuery params;
     if (publisher == "Modrinth") {
-      params.addQueryItem("query", query.value("query").toString().left(200));
+      params.addQueryItem("query", query.value("query").toString());
       params.addQueryItem("limit", "20");
       params.addQueryItem("offset", QString::number(offset));
       QJsonArray facets;
@@ -586,7 +614,7 @@ class ContentProvider {
     } else {
       params.addQueryItem("gameId", "432");
       params.addQueryItem("classId", QString::number(classes.value(kind)));
-      params.addQueryItem("searchFilter", query.value("query").toString().left(200));
+      params.addQueryItem("searchFilter", query.value("query").toString());
       params.addQueryItem("pageSize", "20");
       params.addQueryItem("index", QString::number(offset));
       params.addQueryItem("sortField", "2");
@@ -601,15 +629,16 @@ class ContentProvider {
     const auto entries = data[publisher == "Modrinth" ? "hits" : "data"];
     if (!entries.isArray()) fail(QCoreApplication::translate("Bugg", "内容搜索结果无效"));
     const auto values = entries.toArray();
-    const int total = publisher == "Modrinth" ? data["total_hits"].toInt()
-                                              : data["pagination"].toObject()["totalCount"].toInt();
+    const qint64 total = publisher == "Modrinth"
+                             ? data["total_hits"].toInteger()
+                             : data["pagination"].toObject()["totalCount"].toInteger();
     QVariantList items;
-    for (int i = 0; i < qMin(20, int(values.size())); ++i)
-      items.append(normalize_project(values[i].toObject(), publisher, kind));
+    for (const auto& value : values)
+      items.append(normalize_project(value.toObject(), publisher, kind));
     return {{"items", items},
             {"total", total},
             {"offset", offset},
-            {"hasMore", offset + values.size() < qMin(total, 10000)},
+            {"hasMore", !values.isEmpty() && offset < total - values.size()},
             {"publisher", publisher}};
   }
 
@@ -812,7 +841,7 @@ class ContentProvider {
     const bool mr = publisher == "Modrinth";
     QUrlQuery params;
     filters(params, query, mr, kind);
-    const int offset = qBound(0, query.value("offset").toInt(), 10000);
+    const qint64 offset = qMax(qint64(0), query.value("offset").toLongLong());
     if (!mr) {
       params.addQueryItem("pageSize", "20");
       params.addQueryItem("index", QString::number(offset));
@@ -858,7 +887,7 @@ class ContentProvider {
       }
       return {{"versions", items},
               {"offset", offset},
-              {"total", stored["total"].toInt()},
+              {"total", stored["total"].toInteger()},
               {"hasMore", stored["has_more"].toBool()},
               {"partial", true}};
     }
@@ -867,9 +896,9 @@ class ContentProvider {
     QVariantList items;
     QString rejected_reason;
     const auto values = array.toArray();
-    const int begin = mr ? qMin(offset, int(values.size())) : 0;
-    const int end = mr ? qMin(begin + 20, int(values.size())) : int(values.size());
-    for (int i = begin; i < end; ++i) {
+    const auto begin = mr ? qMin(offset, qint64(values.size())) : qint64(0);
+    const auto end = mr ? begin + qMin(qint64(20), qint64(values.size()) - begin) : values.size();
+    for (auto i = begin; i < end; ++i) {
       auto version = normalize_version(values[i].toObject(), publisher, kind, project_id);
       if (compatible(version, query, kind) && version.value("available").toBool())
         items.append(version);
@@ -882,13 +911,13 @@ class ContentProvider {
       release_cache_[publisher + "/" + kind + "/" + project_id + "/" +
                      item.value("id").toString()] = item;
     }
-    const int total =
-        mr ? int(values.size()) : data.toObject()["pagination"].toObject()["totalCount"].toInt();
+    const qint64 total =
+        mr ? values.size() : data.toObject()["pagination"].toObject()["totalCount"].toInteger();
     return {{"versions", items},
             {"offset", offset},
             {"total", total},
             {"compatibilityError", items.isEmpty() ? rejected_reason : QString{}},
-            {"hasMore", offset + (end - begin) < total}};
+            {"hasMore", end > begin && offset < total - (end - begin)}};
   }
   QVariantMap one_version(const QString& publisher, const QString& kind, const QString& project_id,
                           const QString& id) {
@@ -970,8 +999,7 @@ class ContentProvider {
         manifest = QJsonDocument::fromJson(local.readAll()).object();
     }
     const auto runtimes = manifest["runtimes"].toArray();
-    if (manifest["schema"] != "bugg-shader-support-v1" || runtimes.isEmpty() ||
-        runtimes.size() > 8 || manifest["compatibilityRules"].toArray().size() > 128)
+    if (manifest["schema"] != "bugg-shader-support-v1" || runtimes.isEmpty())
       fail(QCoreApplication::translate("Bugg", "光影核心清单暂不可用，请重试"));
     shader_manifest_ = manifest;
     return manifest;
@@ -980,7 +1008,7 @@ class ContentProvider {
     QJsonArray rows;
     if (order_.contains("BUGG")) {
       try {
-        for (int offset = 0; offset < 10000; offset += 50) {
+        for (qint64 offset = 0;; offset += 50) {
           HttpRequest request;
           request.url = source_url("BUGG", "/v1/catalog/optifine/versions", endpoints_.bugg_base);
           QUrlQuery parameters;
@@ -1017,9 +1045,8 @@ class ContentProvider {
       if (row.toObject()["blocked"].toBool()) upstream.prepend(row);
     return upstream;
   }
-  QVariantMap shader_support(const QVariantMap& query, QSet<QString>& resolving,
-                             QHash<QString, QString>& chosen, QVariantList& plan,
-                             QVariantList& missing) {
+  QVariantMap shader_support(const QVariantMap& query, QHash<QString, QString>& chosen,
+                             QVariantList& plan, QVariantList& missing) {
     const auto runtimes = shader_manifest()["runtimes"].toArray();
     const auto shader_loaders = query.value("shaderLoaders").toStringList();
     if (!shader_loaders.isEmpty() && !shader_loaders.contains("iris") &&
@@ -1063,7 +1090,6 @@ class ContentProvider {
     QVariantMap selected_support;
     QVariantList selected_plan, selected_missing;
     QHash<QString, QString> selected_chosen;
-    QSet<QString> selected_resolving;
     bool incomplete = false;
     const auto requested = query.value("shaderRuntimeChoice").toString();
     for (const auto& value : runtimes) {
@@ -1098,10 +1124,10 @@ class ContentProvider {
           if (source.second.isEmpty()) continue;
           optional_search_ = source.first == "CurseForge";
           QSet<QString> seen;
-          for (int page = 0; page < 50; ++page) {
+          for (qint64 offset = 0;; offset += 20) {
             try {
               auto page_query = target;
-              page_query["offset"] = page * 20;
+              page_query["offset"] = offset;
               const auto listing =
                   versions(page_query, source.first, "mod", identifier(source.second));
               incomplete |= listing.value("partial").toBool();
@@ -1113,7 +1139,6 @@ class ContentProvider {
                 seen.insert(id);
               }
               if (!listing.value("hasMore").toBool()) break;
-              if (page == 49) incomplete = true;
             } catch (const std::exception&) {
               check();
               incomplete = true;
@@ -1142,14 +1167,12 @@ class ContentProvider {
         project_id = version.value("projectId").toString();
         const auto choice_id = provider + "/" + project_id + "/" + version.value("id").toString();
         version["title"] = candidate.value("name");
-        const auto old_resolving = resolving;
         const auto old_chosen = chosen;
         const auto old_plan = plan;
         const auto old_missing = missing;
-        const auto old_dependency_count = dependency_count_;
         QString failure;
         try {
-          resolve(target, provider, "mod", project_id, version, resolving, chosen, plan, missing);
+          resolve(target, provider, "mod", project_id, version, chosen, plan, missing);
           if (missing.size() != old_missing.size()) {
             const auto dependency = missing.at(old_missing.size()).toMap();
             failure = QCoreApplication::translate("Bugg", "光影核心的必要依赖未能匹配：") +
@@ -1174,11 +1197,9 @@ class ContentProvider {
                                             version.value("id").toString());
           const auto review_state = review.value("state").toString();
           if (review_state == "unavailable") {
-            resolving = old_resolving;
             chosen = old_chosen;
             plan = old_plan;
             missing = old_missing;
-            dependency_count_ = old_dependency_count;
             rejected_reason = review.value("note").toString();
             continue;
           }
@@ -1209,11 +1230,9 @@ class ContentProvider {
             choice["sources"] = sources;
             choice["publisher"] = sources.join(" / ");
             choices[index] = choice;
-            resolving = old_resolving;
             chosen = old_chosen;
             plan = old_plan;
             missing = old_missing;
-            dependency_count_ = old_dependency_count;
             continue;
           }
           file_choices.insert(files_key, choices.size());
@@ -1246,14 +1265,11 @@ class ContentProvider {
             selected_plan = plan;
             selected_missing = missing;
             selected_chosen = chosen;
-            selected_resolving = resolving;
           }
         }
-        resolving = old_resolving;
         chosen = old_chosen;
         plan = old_plan;
         missing = old_missing;
-        dependency_count_ = old_dependency_count;
       }
       if (!installed.isEmpty()) break;
     }
@@ -1325,7 +1341,6 @@ class ContentProvider {
             selected_plan = plan;
             selected_missing = missing;
             selected_chosen = chosen;
-            selected_resolving = resolving;
           }
         }
         if (choices.isEmpty() && rejected_reason.isEmpty())
@@ -1341,7 +1356,6 @@ class ContentProvider {
     if (!selected_support.isEmpty()) {
       selected_support["choices"] = choices;
       selected_support["choicesIncomplete"] = incomplete;
-      resolving = selected_resolving;
       chosen = selected_chosen;
       plan = selected_plan;
       missing = selected_missing;
@@ -1380,7 +1394,7 @@ class ContentProvider {
     auto choices = support.value("choices").toList();
     QVariantList targets;
     QList<int> indices;
-    for (int i = 0; i < choices.size() && targets.size() < 63; ++i) {
+    for (int i = 0; i < choices.size(); ++i) {
       const auto lock = choices[i].toMap().value("feedbackTarget").toMap();
       if (!lock.isEmpty()) {
         targets.append(lock);
@@ -1393,11 +1407,16 @@ class ContentProvider {
     if (!selected_lock.isEmpty()) targets.append(selected_lock);
     if (targets.isEmpty()) return;
     try {
-      const auto result =
-          run({{"operation", "shaderFeedbackQuery"}, {"kind", "shader"}, {"targets", targets}})
-              .value("items")
-              .toList();
-      if (result.size() != targets.size()) fail("Invalid shader feedback count");
+      QVariantList result;
+      for (qsizetype offset = 0; offset < targets.size(); offset += 64) {
+        const auto batch = targets.mid(offset, 64);
+        const auto page =
+            run({{"operation", "shaderFeedbackQuery"}, {"kind", "shader"}, {"targets", batch}})
+                .value("items")
+                .toList();
+        if (page.size() != batch.size()) fail("Invalid shader feedback count");
+        result.append(page);
+      }
       for (int i = 0; i < result.size(); ++i) {
         if (i < indices.size()) {
           auto choice = choices[indices[i]].toMap();
@@ -1538,7 +1557,7 @@ class ContentProvider {
     return version;
   }
   void resolve(const QVariantMap& query, const QString& publisher, const QString& kind,
-               const QString& project_id, const QVariantMap& candidate, QSet<QString>& resolving,
+               const QString& project_id, const QVariantMap& candidate,
                QHash<QString, QString>& chosen, QVariantList& plan, QVariantList& missing) {
     check();
     const auto version = kind == "mod" ? core_release(candidate, query) : candidate;
@@ -1548,8 +1567,6 @@ class ContentProvider {
         fail(QCoreApplication::translate("Bugg", "必要依赖版本冲突"));
       return;
     }
-    if (plan.size() + resolving.size() >= 128)
-      fail(QCoreApplication::translate("Bugg", "内容依赖数量过多"));
     const auto compatibility = compatibility_error(version, query);
     if (!compatibility.isEmpty()) fail(compatibility);
     if (!compatible(version, query, kind) || !version.value("available").toBool())
@@ -1587,11 +1604,7 @@ class ContentProvider {
     entry["dependency"] = project_id != query.value("projectId").toString();
     plan.append(entry);
     chosen[project_id] = version_id;
-    resolving.insert(project_id);
-    if (!query.value("autoDependencies", true).toBool()) {
-      resolving.remove(project_id);
-      return;
-    }
+    if (!query.value("autoDependencies", true).toBool()) return;
     for (const auto& item :
          kind == "modpack" ? QVariantList{} : version.value("dependencies").toList()) {
       const auto dep = item.toMap();
@@ -1601,8 +1614,6 @@ class ContentProvider {
       const auto pinned = dep.value("versionId").toString();
       QString title = dep_project.isEmpty() ? pinned : dep_project;
       try {
-        if (++dependency_count_ > 128)
-          fail(QCoreApplication::translate("Bugg", "必要依赖解析已达到 128 项上限"));
         QVariantMap dependency;
         if (dependency_publisher == "Modrinth" && !pinned.isEmpty()) {
           if (!dep_project.isEmpty()) {
@@ -1625,9 +1636,9 @@ class ContentProvider {
         const auto dependency_kind = detail.value("kind").toString();
         bool found = false;
         QString last_error;
-        for (int page = 0; page < 50 && !found; ++page) {
+        for (qint64 offset = 0; !found; offset += 20) {
           auto page_query = query;
-          page_query["offset"] = page * 20;
+          page_query["offset"] = offset;
           const auto listing =
               dependency.isEmpty()
                   ? versions(page_query, dependency_publisher, dependency_kind, dep_project)
@@ -1635,14 +1646,12 @@ class ContentProvider {
           for (const auto& item : listing.value("versions").toList()) {
             auto candidate = item.toMap();
             candidate["title"] = detail.value("title");
-            const auto old_resolving = resolving;
             const auto old_chosen = chosen;
             const auto old_plan = plan;
             const auto old_missing = missing;
-            const auto old_count = dependency_count_;
             try {
-              resolve(query, dependency_publisher, dependency_kind, dep_project, candidate,
-                      resolving, chosen, plan, missing);
+              resolve(query, dependency_publisher, dependency_kind, dep_project, candidate, chosen,
+                      plan, missing);
               if (missing.size() == old_missing.size()) {
                 found = true;
                 break;
@@ -1652,11 +1661,9 @@ class ContentProvider {
               check();
               last_error = QString::fromUtf8(error.what());
             }
-            resolving = old_resolving;
             chosen = old_chosen;
             plan = old_plan;
             missing = old_missing;
-            dependency_count_ = old_count;
           }
           if (!listing.value("hasMore").toBool()) break;
         }
@@ -1672,10 +1679,8 @@ class ContentProvider {
                                    {"versionId", pinned},
                                    {"title", title},
                                    {"reason", QString::fromUtf8(error.what())}});
-        if (dependency_count_ > 128) break;
       }
     }
-    resolving.remove(project_id);
   }
   QStringList order_;
   ContentEndpoints endpoints_;
@@ -1683,7 +1688,6 @@ class ContentProvider {
   // The source can spend up to 35 seconds fetching uncached publisher metadata.
   // Keep cancellation immediate while allowing that bounded first response.
   HttpClient http_{nullptr, {40000, 45000}};
-  int dependency_count_ = 0;
   QJsonObject shader_manifest_;
   QJsonArray shader_reviews_;
   bool shader_reviews_loaded_ = false;

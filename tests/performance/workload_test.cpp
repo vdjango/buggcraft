@@ -143,7 +143,7 @@ class WorkloadTest : public QObject {
     QVERIFY(!QFileInfo::exists(cancelled_output));
     QCOMPARE(QDir(instance + "/mods").entryList(QDir::Files).size(), files);
   }
-  void http_without_digest_preserves_size_limits_and_atomic_output() {
+  void http_checks_expected_size_and_preserves_atomic_output() {
     QTemporaryDir root;
     QVERIFY(root.isValid());
     constexpr qint64 bytes = 1024 * 1024;
@@ -155,8 +155,7 @@ class WorkloadTest : public QObject {
       HttpRequest request;
       request.url = QUrl(QString("http://127.0.0.1:%1/payload").arg(server.serverPort()));
       request.output_path = root.filePath(QString::number(pass));
-      request.expected_size = pass == 1 ? bytes + 1 : bytes;
-      request.maximum_bytes = pass == 2 ? bytes - 1 : bytes;
+      request.expected_size = pass == 1 ? bytes + 1 : pass == 2 ? bytes - 1 : bytes;
       if (pass) {
         QFile original(request.output_path);
         QVERIFY(original.open(QIODevice::WriteOnly));
@@ -175,6 +174,17 @@ class WorkloadTest : public QObject {
         QCOMPARE(original.readAll(), QByteArray("original"));
       }
     }
+  }
+  void http_reads_responses_larger_than_the_previous_cap() {
+    constexpr qint64 bytes = 9 * 1024 * 1024;
+    PayloadServer server(bytes);
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    HttpClient client;
+    QSignalSpy response(&client, &HttpClient::response);
+    client.get(QUrl(QString("http://127.0.0.1:%1/payload").arg(server.serverPort())));
+    QVERIFY(response.wait(10000));
+    QVERIFY2(response.last()[2].toString().isEmpty(), qPrintable(response.last()[2].toString()));
+    QCOMPARE(response.last()[1].toByteArray(), QByteArray(bytes, 'p'));
   }
   void prepare_export_fixtures() {
     const auto fixture = qEnvironmentVariable("BUGG_WORKLOAD_FIXTURE");
@@ -282,7 +292,6 @@ class WorkloadTest : public QObject {
       HttpClient client;
       HttpRequest request;
       request.url = QUrl(QString("http://127.0.0.1:%1/payload").arg(server.serverPort()));
-      request.maximum_bytes = bytes + 1;
       request.expected_size = bytes;
       if (kind == "sha1") request.sha1 = payload_hash(bytes, QCryptographicHash::Sha1);
       const auto expected = payload_hash(bytes, QCryptographicHash::Sha256);

@@ -49,7 +49,7 @@ void diagnostic_message(QtMsgType type, const QMessageLogContext& context, const
         "launcher.message",
         {{"level", level},
          {"logger", QString::fromUtf8(context.category ? context.category : "launcher")},
-         {"message", message.left(12000)}});
+         {"message", message}});
     logging = false;
   }
   if (previous_messages)

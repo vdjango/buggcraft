@@ -42,7 +42,7 @@ QJsonObject RoomContentCache::transfer(const QString& method, QJsonObject parame
     if (result.contains("items")) {
       auto items = result["items"].toArray();
       const auto total = result["total"].toInt(-1);
-      if (total < 0 || total > 2000) throw std::runtime_error("Invalid room manifest total");
+      if (total < 0) throw std::runtime_error("Invalid room manifest total");
       while (items.size() < total) {
         auto page = parameters;
         page["offset"] = items.size();
@@ -109,10 +109,9 @@ QJsonObject RoomContentCache::perform(HttpRequest request, const Cancellation& c
 QJsonArray RoomContentCache::manifest(const QJsonObject& game) {
   QJsonArray files;
   QSet<QString> names;
-  qint64 bytes = 0;
   for (const auto& kind : {QString("mods"), QString("resources")}) {
     const auto count = game[kind + "_count"].toInt(-1);
-    if (count < 0 || count > 2000) throw std::runtime_error("Invalid room manifest count");
+    if (count < 0) throw std::runtime_error("Invalid room manifest count");
     QJsonArray items;
     if (count) {
       try {
@@ -135,13 +134,10 @@ QJsonArray RoomContentCache::manifest(const QJsonObject& game) {
           (kind == "mods"
                ? parts.first() != "mods" || !parts.last().endsWith(".jar", Qt::CaseInsensitive)
                : !QStringList{"resourcepacks", "shaderpacks"}.contains(parts.first())) ||
-          size < 0 || size > 512.0 * 1024 * 1024 ||
+          size < 0 ||
           !QRegularExpression("^[0-9a-f]{64}$").match(item["sha256"].toString()).hasMatch())
         throw std::runtime_error("Invalid room content path, size or digest");
       names.insert(path.toCaseFolded());
-      bytes += qint64(size);
-      if (bytes > 8ll * 1024 * 1024 * 1024)
-        throw std::runtime_error("Room content exceeds size limit");
       hashes.append(item["sha256"].toString());
       item["path"] = path;
       item["kind"] = kind;
@@ -166,7 +162,7 @@ QJsonObject RoomContentCache::grant(bool host) {
   if (value["protocol"] != "room-content-cache-v1" || url.scheme() != "https" ||
       url.host().isEmpty() || !url.userInfo().isEmpty() || (url.port(443) != 443) ||
       (!url.path().isEmpty() && url.path() != "/") || url.hasQuery() || url.hasFragment() ||
-      (host && (value["token"].toString().isEmpty() || value["token"].toString().size() > 2048)))
+      (host && value["token"].toString().isEmpty()))
     throw std::runtime_error("Invalid room cache grant");
   grant_ = value;
   return grant_;
@@ -177,7 +173,6 @@ QJsonObject RoomContentCache::query(const QString& path, const QJsonObject& body
   request.method = "POST";
   if (path == "/room-cache/resolve") request.total_ms = 3000;
   request.body = QJsonDocument(body).toJson(QJsonDocument::Compact);
-  request.maximum_bytes = 2 * 1024 * 1024;
   request.headers["Content-Type"] = "application/json";
   if (authorized)
     request.headers["Authorization"] = "Bearer " + grant_["token"].toString().toUtf8();

@@ -6,7 +6,7 @@
 #include <QTimer>
 #include <functional>
 namespace bugg {
-/// C++ 联机引擎的唯一 JSON-RPC 进程通道。GUI 异步、串行有界；不解释房间业务。
+/// C++ 联机引擎的唯一 JSON-RPC 进程通道。GUI 异步、串行；不解释房间业务。
 class NativeBridge : public QObject {
   Q_OBJECT
  public:

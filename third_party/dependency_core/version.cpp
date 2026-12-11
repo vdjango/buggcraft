@@ -3,8 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <memory>
+#include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "bugg/dependency_version.h"
@@ -15,7 +16,7 @@ enum class Kind { Number, String, List };
 struct Item {
   Kind kind;
   std::string value;
-  std::vector<std::unique_ptr<Item>> children;
+  std::vector<const Item *> children;
 };
 std::string trim(std::string_view value) {
   auto first = value.find_first_not_of(" \t\r\n");
@@ -23,11 +24,10 @@ std::string trim(std::string_view value) {
   return std::string(value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1));
 }
 bool valid(std::string_view value) {
-  return !value.empty() && value.size() <= 1024 &&
-         std::none_of(value.begin(), value.end(), [](unsigned char c) {
-           return c <= 32 || c >= 127 || c == '[' || c == ']' || c == '(' || c == ')' || c == ',' ||
-                  c == '$' || c == '{' || c == '}';
-         });
+  return !value.empty() && std::none_of(value.begin(), value.end(), [](unsigned char c) {
+    return c <= 32 || c >= 127 || c == '[' || c == ']' || c == '(' || c == ')' || c == ',' ||
+           c == '$' || c == '{' || c == '}';
+  });
 }
 int compare_text(std::string_view left, std::string_view right) {
   const auto result = left.compare(right);
@@ -40,35 +40,45 @@ std::string qualifier(const std::string &value) {
   return found == names.end() ? "7-" + value : std::to_string(found - names.begin());
 }
 int compare(const Item *left, const Item *right) {
-  if (!left) return right ? -compare(right, nullptr) : 0;
-  if (!right) {
-    if (left->kind == Kind::Number) return left->value == "0" ? 0 : 1;
-    if (left->kind == Kind::String) return compare_text(qualifier(left->value), "5");
-    for (const auto &child : left->children)
-      if (auto result = compare(child.get(), nullptr)) return result;
-    return 0;
-  }
-  if (left->kind == Kind::Number) {
-    if (right->kind != Kind::Number) return 1;
-    if (left->value.size() != right->value.size())
-      return left->value.size() > right->value.size() ? 1 : -1;
-    return compare_text(left->value, right->value);
-  }
-  if (left->kind == Kind::String) {
-    return right->kind == Kind::String
-               ? compare_text(qualifier(left->value), qualifier(right->value))
-               : -1;
-  }
-  if (right->kind != Kind::List) return right->kind == Kind::Number ? -1 : 1;
-  const auto size = std::max(left->children.size(), right->children.size());
-  for (size_t i = 0; i < size; ++i) {
-    auto *l = i < left->children.size() ? left->children[i].get() : nullptr;
-    auto *r = i < right->children.size() ? right->children[i].get() : nullptr;
-    if (auto result = compare(l, r)) return result;
+  std::vector<std::pair<const Item *, const Item *>> pending{{left, right}};
+  while (!pending.empty()) {
+    auto [l, r] = pending.back();
+    pending.pop_back();
+    if (!l && !r) continue;
+    int sign = 1, result = 0;
+    if (!l) {
+      std::swap(l, r);
+      sign = -1;
+    }
+    if (!r && l->kind == Kind::Number) {
+      result = l->value != "0";
+    } else if (!r && l->kind == Kind::String) {
+      result = compare_text(qualifier(l->value), "5");
+    } else if (r && l->kind != r->kind) {
+      result =
+          l->kind == Kind::Number || (l->kind == Kind::List && r->kind == Kind::String) ? 1 : -1;
+    } else if (l->kind == Kind::Number) {
+      result = l->value.size() == r->value.size()  ? compare_text(l->value, r->value)
+               : l->value.size() > r->value.size() ? 1
+                                                   : -1;
+    } else if (l->kind == Kind::String) {
+      result = compare_text(qualifier(l->value), qualifier(r->value));
+    } else {
+      const auto r_size = r ? r->children.size() : 0;
+      for (auto i = std::max(l->children.size(), r_size); i > 0; --i) {
+        const auto *lc = i <= l->children.size() ? l->children[i - 1] : nullptr;
+        const auto *rc = i <= r_size ? r->children[i - 1] : nullptr;
+        if (sign < 0)
+          pending.emplace_back(rc, lc);
+        else
+          pending.emplace_back(lc, rc);
+      }
+    }
+    if (result) return sign * result;
   }
   return 0;
 }
-std::unique_ptr<Item> item(bool digit, std::string value, bool followed = false) {
+Item item(bool digit, std::string value, bool followed = false) {
   if (digit) {
     auto first = value.find_first_not_of('0');
     value = first == value.npos ? "0" : value.substr(first);
@@ -81,19 +91,22 @@ std::unique_ptr<Item> item(bool digit, std::string value, bool followed = false)
     if (value == "ga" || value == "final" || value == "release") value.clear();
     if (value == "cr") value = "rc";
   }
-  return std::make_unique<Item>(Item{digit ? Kind::Number : Kind::String, std::move(value), {}});
+  return {digit ? Kind::Number : Kind::String, std::move(value), {}};
 }
-std::unique_ptr<Item> parse(std::string_view input) {
+std::optional<std::deque<Item>> parse(std::string_view input) {
   if (!valid(input)) return {};
   std::string value(input);
   std::transform(value.begin(), value.end(), value.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  auto root = std::make_unique<Item>(Item{Kind::List, {}, {}});
-  Item *list = root.get();
+  std::deque<Item> nodes{{Kind::List, {}, {}}};
+  Item *list = &nodes.front();
   std::vector<Item *> stack{list};
+  const auto append = [&](Item child) {
+    list->children.push_back(&nodes.emplace_back(std::move(child)));
+  };
   const auto nest = [&] {
-    list->children.push_back(std::make_unique<Item>(Item{Kind::List, {}, {}}));
-    list = list->children.back().get();
+    append({Kind::List, {}, {}});
+    list = &nodes.back();
     stack.push_back(list);
   };
   bool digit = false;
@@ -101,21 +114,20 @@ std::unique_ptr<Item> parse(std::string_view input) {
   for (size_t i = 0; i < value.size(); ++i) {
     const auto c = value[i];
     if (c == '.' || c == '-') {
-      list->children.push_back(i == start ? item(true, "0")
-                                          : item(digit, value.substr(start, i - start)));
+      append(i == start ? item(true, "0") : item(digit, value.substr(start, i - start)));
       start = i + 1;
       if (c == '-') nest();
     } else if (c >= '0' && c <= '9') {
       if (!digit && i > start) {
         if (!list->children.empty()) nest();
-        list->children.push_back(item(false, value.substr(start, i - start), true));
+        append(item(false, value.substr(start, i - start), true));
         start = i;
         nest();
       }
       digit = true;
     } else {
       if (digit && i > start) {
-        list->children.push_back(item(true, value.substr(start, i - start)));
+        append(item(true, value.substr(start, i - start)));
         start = i;
         nest();
       }
@@ -124,13 +136,13 @@ std::unique_ptr<Item> parse(std::string_view input) {
   }
   if (value.size() > start) {
     if (!digit && !list->children.empty()) nest();
-    list->children.push_back(item(digit, value.substr(start)));
+    append(item(digit, value.substr(start)));
   }
   for (auto current = stack.rbegin(); current != stack.rend(); ++current) {
     auto &children = (*current)->children;
     for (size_t index = children.size(); index > 0;) {
       --index;
-      const auto &child = children[index];
+      const auto *child = children[index];
       const bool empty = child->kind == Kind::List     ? child->children.empty()
                          : child->kind == Kind::Number ? child->value == "0"
                                                        : qualifier(child->value) == "5";
@@ -144,17 +156,17 @@ std::unique_ptr<Item> parse(std::string_view input) {
         break;
     }
   }
-  return root;
+  return nodes;
 }
 }  // namespace
 std::optional<int> compare_maven(std::string_view left, std::string_view right) {
   auto l = parse(left), r = parse(right);
   if (!l || !r) return {};
-  return compare(l.get(), r.get());
+  return compare(&l->front(), &r->front());
 }
 std::optional<bool> matches_maven(std::string_view version, std::string_view expression) {
   auto candidate = parse(version);
-  if (!candidate || expression.size() > 4096) return {};
+  if (!candidate) return {};
   auto remaining = trim(expression);
   if (remaining.empty() || remaining == "*") return true;
   if (remaining.find_first_of("<>~^=") != remaining.npos) return {};
@@ -163,9 +175,8 @@ std::optional<bool> matches_maven(std::string_view version, std::string_view exp
   if (remaining.front() != '[' && remaining.front() != '(')
     return parse(remaining) ? std::optional(true) : std::nullopt;
   bool result = false;
-  size_t ranges = 0;
   while (!remaining.empty()) {
-    if (++ranges > 64 || (remaining.front() != '[' && remaining.front() != '(')) return {};
+    if (remaining.front() != '[' && remaining.front() != '(') return {};
     const auto close = remaining.find_first_of(")]");
     if (close == remaining.npos) return {};
     const bool lower_inclusive = remaining.front() == '[';
@@ -176,22 +187,22 @@ std::optional<bool> matches_maven(std::string_view version, std::string_view exp
       if (!lower_inclusive || !upper_inclusive) return {};
       auto exact = parse(trim(bounds));
       if (!exact) return {};
-      result |= compare(candidate.get(), exact.get()) == 0;
+      result |= compare(&candidate->front(), &exact->front()) == 0;
     } else {
       if (bounds.find(',', comma + 1) != bounds.npos) return {};
       auto lower = trim(bounds.substr(0, comma)), upper = trim(bounds.substr(comma + 1));
-      auto l = lower.empty() ? nullptr : parse(lower);
-      auto r = upper.empty() ? nullptr : parse(upper);
+      auto l = lower.empty() ? std::nullopt : parse(lower);
+      auto r = upper.empty() ? std::nullopt : parse(upper);
       // Maven's VersionRange permits an empty endpoint with either bracket;
       // inclusivity has meaning only when that endpoint actually exists.
       if ((!lower.empty() && !l) || (!upper.empty() && !r))
         return {};
       if (l && r) {
-        const auto order = compare(l.get(), r.get());
+        const auto order = compare(&l->front(), &r->front());
         if (order > 0 || (order == 0 && (!lower_inclusive || !upper_inclusive))) return {};
       }
-      const auto low = l ? compare(candidate.get(), l.get()) : 1;
-      const auto high = r ? compare(candidate.get(), r.get()) : -1;
+      const auto low = l ? compare(&candidate->front(), &l->front()) : 1;
+      const auto high = r ? compare(&candidate->front(), &r->front()) : -1;
       result |=
           (low > 0 || low == 0 && lower_inclusive) && (high < 0 || high == 0 && upper_inclusive);
     }

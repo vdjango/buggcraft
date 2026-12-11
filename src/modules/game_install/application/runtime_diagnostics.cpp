@@ -23,17 +23,12 @@ namespace bugg {
 namespace {
 using LogVisitor = std::function<void(QString, QString, QString, QString, QString)>;
 
-// Read a bounded tail on the existing worker. Log4j XML events and plaintext
+// Read logs on the existing worker. Log4j XML events and plaintext
 // multiline exceptions stay single records, preserving level/logger/thread.
 int visit_debug_log(const QString& path, const Cancellation& cancelled, const LogVisitor& visit) {
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly)) return 0;
-  constexpr qint64 limit = 256 * 1024;
-  if (file.size() > limit) {
-    file.seek(file.size() - limit);
-    file.readLine();
-  }
-  const auto text = QString::fromUtf8(file.read(limit));
+  const auto text = QString::fromUtf8(file.readAll());
   int count = 0;
   if (text.contains("<log4j:Event")) {
     qsizetype offset = 0;
@@ -87,7 +82,7 @@ int visit_debug_log(const QString& path, const Cancellation& cancelled, const Lo
       logger = match.captured(4);
       thread = match.captured(2);
       message = match.captured(5);
-    } else if (message.size() < 12288) {
+    } else {
       if (!message.isEmpty()) message += '\n';
       message += line;
     }
@@ -103,8 +98,8 @@ void GameRuntime::refresh_debug_log(const QString& module, const QString& level,
   emit debug_log_changed();
   const auto selected = preferences().value("selectedInstance").toString();
   run_file_work(
-      [module, level, logger, search = search.left(256), root = game_root_, cache = cache_root_,
-       selected, active = launch_id_](const Cancellation& cancelled) {
+      [module, level, logger, search, root = game_root_, cache = cache_root_, selected,
+       active = launch_id_](const Cancellation& cancelled) {
         QVariantList entries;
         QStringList modules, loggers;
         const auto append = [&](QString origin, QString severity, QString utc, QString message,
@@ -119,7 +114,7 @@ void GameRuntime::refresh_debug_log(const QString& module, const QString& level,
               (!logger.isEmpty() && logger != record_logger && logger != mod) ||
               (!search.isEmpty() && !searchable.contains(search, Qt::CaseInsensitive)))
             return;
-          message = redact_diagnostic(message.left(12288));
+          message = redact_diagnostic(message);
           const auto structured = QJsonDocument::fromJson(message.toUtf8());
           entries.append(QVariantMap{
               {"module", origin},
@@ -171,7 +166,6 @@ void GameRuntime::refresh_debug_log(const QString& module, const QString& level,
           return QDateTime::fromString(a.toMap().value("time").toString(), Qt::ISODateWithMs) <
                  QDateTime::fromString(b.toMap().value("time").toString(), Qt::ISODateWithMs);
         });
-        if (entries.size() > 500) entries = entries.mid(entries.size() - 500);
         return QVariantMap{{"entries", entries},
                            {"modules", modules},
                            {"loggers", loggers},
@@ -231,7 +225,6 @@ void GameRuntime::write_diagnostics(const QString& path, const QVariantMap& feed
     for (const auto* key : {"id", "kind", "name", "state", "detail", "progress"})
       summary[key] = QJsonValue::fromVariant(task.value(key));
     tasks.append(summary);
-    if (tasks.size() == 40) break;
   }
   const QJsonObject overview{{"version", QCoreApplication::applicationVersion()},
                              {"qt", qVersion()},
@@ -255,9 +248,7 @@ void GameRuntime::write_diagnostics(const QString& path, const QVariantMap& feed
           check_cancelled(cancelled);
           QFile file(file_path);
           if (!file.open(QIODevice::ReadOnly)) return;
-          constexpr qint64 limit = 1024 * 1024;
-          if (file.size() > limit) file.seek(file.size() - limit);
-          const auto text = redact_diagnostic(QString::fromUtf8(file.read(limit)));
+          const auto text = redact_diagnostic(QString::fromUtf8(file.readAll()));
           entries[name] = text.toUtf8();
         };
         add_log("network-last-checkpoint.jsonl", cache + "/logs/downloads.jsonl");
@@ -273,7 +264,7 @@ void GameRuntime::write_diagnostics(const QString& path, const QVariantMap& feed
         }
         std::sort(bridge_logs.begin(), bridge_logs.end(),
                   [](const auto& a, const auto& b) { return a.lastModified() > b.lastModified(); });
-        for (int n = 0; n < std::min(8, int(bridge_logs.size())); ++n)
+        for (qsizetype n = 0; n < bridge_logs.size(); ++n)
           add_log(QString("bridge-%1.jsonl").arg(n), bridge_logs[n].absoluteFilePath());
         QJsonArray network;
         for (const auto& interface : QNetworkInterface::allInterfaces()) {
@@ -332,11 +323,11 @@ void GameRuntime::write_diagnostics(const QString& path, const QVariantMap& feed
           const auto crashes =
               QDir(directory + "/crash-reports")
                   .entryInfoList({"*.txt"}, QDir::Files | QDir::NoSymLinks, QDir::Time);
-          for (int n = 0; n < std::min(3, int(crashes.size())); ++n)
+          for (qsizetype n = 0; n < crashes.size(); ++n)
             add_log(prefix + QString("crash-%1.txt").arg(n), crashes[n].absoluteFilePath());
         }
         entries["README.txt"] =
-            "Bugg diagnostics (UTF-8). Network journal is bounded to 2 MiB; log tails to 1 MiB.\n"
+            "Bugg diagnostics (UTF-8).\n"
             "Includes current session, last checkpoint, previous session when available.\n"
             "No account store, full settings, request bodies, auth headers, saves or mod files.\n"
             "URLs omit credentials/query/fragment. Review game log text before sharing publicly.\n";
